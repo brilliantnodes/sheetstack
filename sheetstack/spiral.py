@@ -7,7 +7,9 @@ patch, and every few millimetres the certain sheets above each other are noted d
 
     sheetstack-spiral sheets/PHerc0800 spiral/PHerc0800
 
-writes `patches`, a folder of tifxyz surfaces, and `relative_windings.json`, a VC3D point collection for every place.
+writes `patches`, a folder of tifxyz surfaces, and `relative_windings.json`, a VC3D point collection for every place. Both
+count in voxels of the surface prediction, as the organisers' own input for Scroll 1 does: 9.6 micrometres where the scan
+has 2.4.
 """
 from __future__ import annotations
 
@@ -81,7 +83,10 @@ def main():
     p.add_argument("--outside", choices=("p", "m"), help="the side of the stacks that faces the outside of the scroll (default: the one with the longer sheets)")
     a = p.parse_args()
     collections, patches, area, points = {}, 0, 0.0, 1
-    for surface, sheets in groupby(read(a.sheets, a.only), lambda s: s.surface):
+    every_sheet = read(a.sheets, a.only)
+    if not every_sheet:
+        p.error(f"no sheets in {a.sheets}")
+    for surface, sheets in groupby(every_sheet, lambda s: s.surface):
         sheets = list(sheets)
         with open(os.path.join(a.sheets, f"{surface}.json")) as f:
             um = json.load(f)["voxel_um"]

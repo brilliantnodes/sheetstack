@@ -7,7 +7,7 @@ other are different sheets, and no page may hold both, whatever way leads from o
 divides belong together only if two surfaces, each on its own, say so. All pieces of a page are then laid flat
 together, so that they meet without a seam.
 
-    sheetstack-join sheets/PHerc0800 pages/PHerc0800 --scroll PHerc0800
+    sheetstack-join sheets/PHerc0800 pages/PHerc0800
 """
 from __future__ import annotations
 
@@ -66,8 +66,9 @@ def read(folder: str, names: list[str] | None = None) -> list[Sheet]:
     sheets, count = [], 0
     for name in names or sorted(f[: -len(".json")] for f in os.listdir(folder) if f.endswith(".json")):
         with open(os.path.join(folder, f"{name}.json")) as f:
-            numbers = [int(k) for k in json.load(f)["sheets"]]
-        for number in numbers:
+            report = json.load(f)
+        finer = report.get("finer", 1)  # voxels the sheets are drawn on along one voxel of the prediction
+        for number in map(int, report["sheets"]):
             at = os.path.join(folder, f"{name}_{'pm'[number < 0] if number else ''}{abs(number)}")
             x, y, z, parts, chance = (tifffile.imread(os.path.join(at, f"{k}.tif")) for k in ("x", "y", "z", "parts", "chance"))
             points = np.stack([z, y, x], -1).astype(np.float64)
@@ -76,10 +77,10 @@ def read(folder: str, names: list[str] | None = None) -> list[Sheet]:
                 continue
             with open(os.path.join(at, "meta.json")) as f:
                 scale = json.load(f)["scale"]
-            points = nearest_inside(points, mask)
+            points = nearest_inside((points + 0.5) / finer - 0.5, mask)
             parts = np.where(parts > 0, parts.astype(np.int64) + count, 0)
             count = max(count, int(parts.max()))
-            sheets.append(Sheet(name, number, points, mask, normals(points, 0.7), parts, chance / 255, (1 / scale[0], 1 / scale[1])))
+            sheets.append(Sheet(name, number, points, mask, normals(points, 0.7), parts, chance / 255, (1 / scale[0] / finer, 1 / scale[1] / finer)))
     return sheets
 
 
@@ -278,21 +279,22 @@ def pages(sheets: list[Sheet], least: int = 300, log=None):
             yield put_together(sheets, [(s.parts > 0) & (page[s.parts] == k) for s in sheets], meet)
 
 
-def save(page: Page, folder: str, voxel_um: float, scan=None) -> dict:
-    """The page as a tifxyz folder, like the sheets; source.tif tells which piece a place was taken from."""
+def save(page: Page, folder: str, voxel_um: float, maps=None, finer: int = 1) -> dict:
+    """The page as a tifxyz folder, like the sheets; source.tif tells which piece a place was taken from. maps: for a
+    flat picture of the page. finer: as in `Maps`."""
     spacing, cm2 = page.pieces[0].spacing, (voxel_um * 1e-4) ** 2
     pieces = [f"{s.surface} {s.number:+d}" for s in page.pieces]
-    meta = write_tifxyz(folder, page.points, page.mask, spacing, voxel_um, pieces=pieces, certain_cm2=float(quad_areas(page.points, page.certain).sum() * cm2))
+    meta = write_tifxyz(folder, page.points, page.mask, spacing, voxel_um, finer, pieces=pieces, certain_cm2=float(quad_areas(page.points, page.certain).sum() * cm2))
     for name, a in (("mask", 255 * page.certain), ("chance", 255 * page.chance), ("source", page.source)):
         tifffile.imwrite(os.path.join(folder, f"{name}.tif"), a.astype(np.uint8), compression="zlib")
-    if scan is not None:
+    if maps is not None:
         from .pipeline import picture, seen_flat
 
         corner = np.argwhere(page.mask).min(0)
         points, mask = refine(page.points, page.mask, spacing)
         rows, columns = np.meshgrid(*(k + 4 * np.arange(n) / s for k, n, s in zip(corner, mask.shape, spacing)), indexing="ij")
         sure = map_coordinates(page.certain.astype(np.uint8), [rows, columns], order=0, mode="nearest") > 0
-        picture(seen_flat(scan, 4, points, mask), sure).save(os.path.join(folder, "flat.jpg"), quality=80)
+        picture(seen_flat(maps.scan, maps.coarser(maps.scan), points, mask), sure).save(os.path.join(folder, "flat.jpg"), quality=80)
     return meta
 
 
@@ -302,20 +304,22 @@ def main():
     p.add_argument("out", help="folder for the pages")
     p.add_argument("--only", nargs="*", help="names of surfaces (default: all)")
     p.add_argument("--least", type=float, default=1.0, help="certain papyrus a page must have, in cm2 (default 1)")
-    p.add_argument("--scroll", help="for example PHerc0800: adds a flat picture of every page")
+    p.add_argument("--no-flat", action="store_true", help="no flat picture of the pages, for which the scan is read once more")
     a = p.parse_args()
     sheets = read(a.sheets, a.only)
+    if not sheets:
+        p.error(f"no sheets in {a.sheets}")
     with open(os.path.join(a.sheets, f"{sheets[0].surface}.json")) as f:
-        um = json.load(f)["voxel_um"]
-    scan = None
-    if a.scroll:
-        from .opendata import find
-        from .volume import Volume
+        report = json.load(f)
+    um, maps = report["voxel_um"], None
+    if "scan" in report["maps"] and not a.no_flat:
+        from .opendata import Addresses
+        from .pipeline import Maps
 
-        scan = Volume(find(a.scroll).scan)
+        maps = Maps.open(Addresses(voxel_um=um, **report["maps"]))
     least = a.least / (um * 1e-4) ** 2 / np.prod(sheets[0].spacing)
     for number, page in enumerate(pages(sheets, least, print), 1):
-        meta = save(page, os.path.join(a.out, f"page{number:03d}"), um, scan)
+        meta = save(page, os.path.join(a.out, f"page{number:03d}"), um, maps, report.get("finer", 1))
         high, wide = (n * s * um / 1e4 for n, s in zip(page.mask.shape, page.pieces[0].spacing))
         print(f"{meta['name']}: {high:.1f} x {wide:.1f} cm, {meta['certain_cm2']:.2f} of {meta['area_cm2']:.2f} cm2 certain, from {', '.join(meta['pieces'])}", flush=True)
 

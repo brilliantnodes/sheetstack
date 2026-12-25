@@ -7,6 +7,7 @@ import pytest
 import tifffile
 from made_up import VOXEL_UM, number, rough_surface
 
+from sheetstack.join import read
 from sheetstack.opendata import Addresses
 from sheetstack.pipeline import Maps, run, save
 from sheetstack.surface import read_tifxyz, write_tifxyz
@@ -56,3 +57,30 @@ def test_every_sheet_stays_on_one_turn(scroll, tmp_path, names, least):
 
     area = report["sheets"]["+0"]
     assert 0 < area["certain_cm2"] <= area["area_cm2"] < 0.1
+
+
+def test_a_surface_drawn_on_a_finer_grid(scroll, tmp_path):
+    """Scans of 2.4 micrometres: four voxels of the grid the surface is drawn on lie along one of the prediction."""
+    points, mask, spacing = rough_surface()
+    write_tifxyz(str(tmp_path / "in" / "usual"), points, mask, (spacing, spacing))
+    write_tifxyz(str(tmp_path / "in" / "finer"), 4 * points + 1.5, mask, (4 * spacing, 4 * spacing))
+    maps, folder = Maps.open(Addresses(scroll["prediction"], VOXEL_UM, **{k: scroll[k] for k in ("scan", "phase", "density")})), str(tmp_path / "out")
+    _, usual = run(str(tmp_path / "in" / "usual"), maps, folder, log=None)
+    maps.finer = 4
+    _, finer = run(str(tmp_path / "in" / "finer"), maps, folder, log=None)
+    for k, v in usual["sheets"].items():
+        assert finer["sheets"][k] == pytest.approx(v, rel=0.03)
+    a, b = (np.stack([tifffile.imread(tmp_path / "out" / f"{k}_0" / f"{c}.tif") for c in "zyx"], -1) for k in ("usual", "finer"))
+    there = (a > 0).all(-1)
+    assert ((b > 0).all(-1) == there).mean() > 0.99 and np.quantile(np.abs(b - (4 * a + 1.5))[there], 0.99) < 0.5
+    # and whoever reads them again finds them at the same places
+    a, b = (read(folder, [k])[2] for k in ("usual", "finer"))
+    assert a.spacing == b.spacing == (spacing, spacing) and np.quantile(np.abs(a.points - b.points)[a.mask & b.mask], 0.99) < 0.15
+
+
+@pytest.mark.parametrize("change, words", [(lambda p, m: (p[:3, :3], m[:3, :3]), "too small"), (lambda p, m: (p + 5000, m), "hardly any papyrus")])
+def test_a_surface_that_cannot_work_is_said_so(scroll, tmp_path, change, words):
+    points, mask, spacing = rough_surface()
+    write_tifxyz(str(tmp_path / "rough"), *change(points, mask), (spacing, spacing))
+    with pytest.raises(ValueError, match=words):
+        run(str(tmp_path / "rough"), Maps.open(Addresses(scroll["prediction"], VOXEL_UM)), str(tmp_path / "out"), log=None)

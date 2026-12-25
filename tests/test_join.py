@@ -32,7 +32,7 @@ def test_sheets_of_two_surfaces_become_pages(scroll, tmp_path):
             assert np.abs(np.linalg.norm(np.diff(page.points, axis=axis), axis=-1)[there] / 20 - 1).max() < 0.15
     assert len(numbers) == len(found)  # every page is another sheet
 
-    save(found[0], str(tmp_path / "page"), VOXEL_UM, maps.scan)
+    save(found[0], str(tmp_path / "page"), VOXEL_UM, maps)
     meta = json.loads((tmp_path / "page" / "meta.json").read_text())
     assert meta["format"] == "tifxyz" and 0 < meta["certain_cm2"] < meta["area_cm2"] and len(meta["pieces"]) >= 2
     assert ((tifffile.imread(tmp_path / "page" / "mask.tif") > 0) == found[0].certain).all() and (tmp_path / "page" / "flat.jpg").exists()

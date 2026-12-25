@@ -18,7 +18,7 @@ from .straighten import CELL, read_layers, slopes, straighten
 from .surface import STEP, at_places, cells, normals, quad_areas, read_tifxyz, refine, spread, without_leaps, write_tifxyz
 from .volume import Volume
 
-REACH = 40  # layers on either side of the straightened surface
+REACH = 40  # layers on either side of the straightened surface; up to three times as many where a scroll is wound loosely
 
 
 @dataclass
@@ -31,11 +31,12 @@ class Maps:
     scan: Volume | None = None
     phase: Volume | None = None
     density: Volume | None = None
+    finer: int = 1  # surfaces are drawn on a grid with so many voxels along one voxel of the prediction
 
     @classmethod
     def open(cls, a: Addresses) -> "Maps":
         more = {k: Volume(getattr(a, k)) for k in ("scan", "phase", "density") if getattr(a, k)}
-        return cls(Volume(a.prediction, bits=True), a.voxel_um, **more)
+        return cls(Volume(a.prediction, bits=True), a.voxel_um, finer=a.finer, **more)
 
     def coarser(self, volume: Volume) -> int:
         """How many voxels of the prediction one voxel of another volume covers along each side: a power of two."""
@@ -92,17 +93,24 @@ def seen_flat(scan: Volume, coarser: int, points: np.ndarray, mask: np.ndarray) 
 def separate(maps: Maps, points: np.ndarray, mask: np.ndarray, count: int = 5, level: float = LEVEL, log=None) -> Result:
     """points, mask: a surface with a point every 4 voxels (see `refine`); count: how many sheets; level: the least chance
     of being right for the parts that are called certain."""
+    if (cells(mask.astype(np.float32), CELL) > 0.5).sum() < 64:
+        raise ValueError(f"too small: papyrus must cover at least 64 squares of {CELL * STEP} x {CELL * STEP} voxels")
+    some = tuple(np.argwhere(mask)[::200].T)
+    if maps.prediction.layers(points[some], normals(points)[some], REACH).any(0).mean() < 0.1:
+        raise ValueError("the prediction shows hardly any papyrus around this surface; was it made on another scan, or is it drawn on another grid (--surface-voxel-um)?")
     points, mask = straighten(maps.prediction, points, mask, log=log)
     # Once more, along the first sheet that is found. The columns run parallel to the sheets then, and neighbouring
     # columns look more alike, which helps most where the papyrus is crushed.
     normal = normals(points)
-    first = fit(read_columns(maps, points, normal, mask), 1).heights[0]
+    alone = fit(read_columns(maps, points, normal, mask), 1)
+    first = alone.heights[0]
     points, mask = even(points + spread(gaussian_filter(first, 1.0, mode="nearest"), mask.shape, CELL)[..., None] * normal, mask)
     if log:
         low, high = np.percentile(first, [5, 95])
         log(f"followed: nine tenths moved by {low:.1f} to {high:.1f} voxels")
     normal = normals(points)
-    columns = read_columns(maps, points, normal, mask)
+    room = int(np.clip(round((count / 2 + 1) * alone.distance), REACH, 3 * REACH))  # for all sheets, and one more on either side
+    columns = read_columns(maps, points, normal, mask, room)
     stack = fit(columns, count, log=log)
     result = Result(points, normal, without_leaps(points, mask), columns, stack, chance(stack))
     if maps.scan is not None:
@@ -122,17 +130,17 @@ def picture(flat: np.ndarray, sure: np.ndarray):
     return Image.fromarray((255 * light).astype(np.uint8))
 
 
-def save(result: Result, folder: str, name: str, every: tuple[float, float], title: str | None = None, **more) -> dict:
+def save(result: Result, folder: str, name: str, every: tuple[float, float], title: str | None = None, finer: int = 1, **more) -> dict:
     """One tifxyz folder per sheet, with a grid point every so many voxels down and along. All sheets of a stack share the
     grid: the same row and column is the same place on the next sheet.
 
     x, y, z.tif hold the whole sheet, carried on over holes; mask.tif holds the parts that are certain, parts.tif their
     numbers, chance.tif the chance of being right, flat.jpg the papyrus seen flat. title: the name inside the files, if it
-    is another than that of the folders."""
+    is another than that of the folders. finer: as in `Maps`; the sheets are drawn on the grid the surface came on."""
     import tifffile
 
     um = result.columns.voxel_um
-    report = {"name": name, "sheetstack": __version__, "voxel_um": um, **more, "sheets": {}}
+    report = {"name": name, "sheetstack": __version__, "voxel_um": um, "finer": finer, **more, "sheets": {}}
     where = np.argwhere(result.mask[: result.parts.shape[1] * CELL, : result.parts.shape[2] * CELL])
     rows, columns = np.meshgrid(*(np.arange(a, b + 1e-6, e / STEP) for a, b, e in zip(where.min(0), where.max(0), every)), indexing="ij")
     near = np.round(rows).astype(int), np.round(columns).astype(int)
@@ -142,7 +150,7 @@ def save(result: Result, folder: str, name: str, every: tuple[float, float], tit
         parts = np.where(papyrus, result.parts[i][cell], 0)
         ending = f"_{'pm'[number < 0] if number else ''}{abs(number)}"
         to = os.path.join(folder, name + ending)
-        meta = write_tifxyz(to, points, papyrus, every, um, name=(title or name) + ending, sheet=int(number), source=title or name)
+        meta = write_tifxyz(to, points, papyrus, every, um, finer, name=(title or name) + ending, sheet=int(number), source=title or name)
         for file, a in (("mask", 255 * (parts > 0)), ("parts", np.minimum(parts, 255)), ("chance", np.where(papyrus, 255 * result.chance[i][cell], 0))):
             tifffile.imwrite(os.path.join(to, f"{file}.tif"), a.astype(np.uint8), compression="zlib")
         if result.flat is not None:
@@ -151,7 +159,7 @@ def save(result: Result, folder: str, name: str, every: tuple[float, float], tit
             picture(result.flat[i][r0:r1, c0:c1], sure[r0:r1, c0:c1]).save(os.path.join(to, "flat.jpg"), quality=80)
         cm2 = (um * 1e-4) ** 2
         report["sheets"][f"{number:+d}"] = {
-            "area_cm2": round(meta["area_vx2"] * cm2, 3),
+            "area_cm2": round(meta["area_cm2"], 3),
             "certain_cm2": round(float(quad_areas(points, parts > 0).sum()) * cm2, 3),
             "largest_part_cm2": round(float(quad_areas(points, parts == 1).sum()) * cm2, 3),
         }
@@ -163,15 +171,15 @@ def save(result: Result, folder: str, name: str, every: tuple[float, float], tit
 def run(surface: str, maps: Maps, folder: str, count: int = 5, every: float | None = None, level: float = LEVEL, log=print) -> tuple[Result, dict]:
     """The whole way for one tifxyz folder. The sheets get a point every so many voxels, as many as the surface has."""
     start = time.time()
-    points, mask, spacing = read_tifxyz(surface)
-    every = (every, every) if every else spacing
+    points, mask, spacing = read_tifxyz(surface, maps.finer)
+    every = (every / maps.finer,) * 2 if every else spacing
     points, mask = refine(points, mask, spacing)
     result = separate(maps, points, mask, count, level, log)
     name = os.path.basename(os.path.normpath(surface))
     with open(os.path.join(surface, "meta.json")) as f:
         title = json.load(f).get("uuid", name)
     used = {k: getattr(maps, k).address for k in ("prediction", "scan", "phase", "density") if getattr(maps, k) is not None}
-    report = save(result, folder, name, every, title, maps=used, seconds=round(time.time() - start))
+    report = save(result, folder, name, every, title, maps.finer, maps=used, seconds=round(time.time() - start))
     if log:
         log(f"{name}: {time.time() - start:.0f} s, certain (cm2) " + ", ".join(f"sheet {k} {v['certain_cm2']:.2f} of {v['area_cm2']:.2f}" for k, v in report["sheets"].items()))
     return result, report

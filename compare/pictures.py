@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 
 import numpy as np
@@ -31,9 +32,9 @@ WHITE = (255, 255, 255)
 ON = 5.0  # voxels: this near to a sheet a surface is on it
 
 
-def read(folder: str) -> tuple[np.ndarray, np.ndarray, float]:
+def read(folder: str, finer: int) -> tuple[np.ndarray, np.ndarray, float]:
     points = np.stack([tifffile.imread(os.path.join(folder, f"{a}.tif")).astype(np.float64) for a in "zyx"], -1)
-    return points, (points > 0).all(-1), read_tifxyz(folder)[2][0]
+    return (points + 0.5) / finer - 0.5, (points > 0).all(-1), read_tifxyz(folder, finer)[2][0]
 
 
 def window(points, mask, spacing, centre, size, zoom):
@@ -83,9 +84,13 @@ def main():
     p.add_argument("--size", type=int, nargs=2, default=(700, 1200), help="height and width of the flat view in voxels")
     p.add_argument("--across", type=int, default=420, help="width of the view across the scroll in voxels")
     p.add_argument("--zoom", type=float, default=1.0, help="pixels per voxel in the flat view")
+    p.add_argument("--scan", help="number of the scan, if the scroll has several")
+    p.add_argument("--surface-voxel-um", type=float, help="voxel size of the grid the surfaces are drawn on (default: that of the scan)")
     p.add_argument("--names", nargs=2, default=("nearest predicted sheet (the usual step)", "sheetstack: the middle one of five sheets"))
     a = p.parse_args()
-    single, sheets = read(a.single), [read(f"{a.stack}_{s}") for s in STACK]
+    maps = find(a.scroll, a.scan)
+    finer = round(maps.voxel_um / a.surface_voxel_um) if a.surface_voxel_um else maps.finer
+    single, sheets = read(a.single, finer), [read(f"{a.stack}_{s}", finer) for s in STACK]
     middle = sheets[2]
     place = middle[0][a.row, a.column]
     # the same place on the single surface
@@ -102,7 +107,7 @@ def main():
     number = on(np.array([(z, y, x) for _, _, y, x in lines[0]]))
     colour = [WHITE if k < 0 else COLOURS[k] for k in number]
 
-    scan = Volume(find(a.scroll).scan[:-1] + "0")
+    scan = Volume(re.sub(r"\d+$", lambda m: str(int(m[0]) - 2), maps.scan))  # the copy with voxels as large as those of the prediction
     height = int(a.size[0] * a.zoom)
     y0, x0 = place[1:] - a.across / 2
     grid = np.mgrid[0:height, 0:height] / height * a.across
@@ -134,7 +139,7 @@ def main():
         pen.text((2, y + 3), name, fill="black", font=font)
         out.paste(l, (0, y + head))
         out.paste(r, (plane.width + gap, y + head))
-    out.save(a.out, quality=90)
+    out.save(a.out, quality=82)
     print(a.out, out.size, f"z {z}, the single surface changes sheet {int((np.diff(number) != 0).sum())} times along the line; share on sheet -2 .. 2:",
           np.round([(number == k).mean() for k in range(5)], 2), "on none:", round(float((number < 0).mean()), 2))
 

@@ -10,6 +10,7 @@ script. People who use the rough surfaces of the eligible scrolls run the step t
 """
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 import warnings
@@ -83,10 +84,21 @@ def twice(volume: Volume, points: np.ndarray, mask: np.ndarray) -> np.ndarray:
     return nearest(volume, nearest(volume, points, mask), mask)
 
 
-if __name__ == "__main__":
-    scroll, out, *surfaces = sys.argv[1:]
-    maps = find(scroll)
-    for folder in surfaces:
-        points, mask, spacing = read_tifxyz(folder)
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("scroll")
+    p.add_argument("out")
+    p.add_argument("surface", nargs="+")
+    p.add_argument("--scan", help="number of the scan, if the scroll has several")
+    p.add_argument("--surface-voxel-um", type=float, help="voxel size of the grid the surfaces are drawn on (default: that of the scan)")
+    a = p.parse_args()
+    maps = find(a.scroll, a.scan)
+    finer = round(maps.voxel_um / a.surface_voxel_um) if a.surface_voxel_um else maps.finer
+    for folder in a.surface:
+        points, mask, spacing = read_tifxyz(folder, finer)
         moved = twice(Volume(maps.prediction, bits=True), points, mask)
-        write_tifxyz(os.path.join(out, os.path.basename(os.path.normpath(folder))), moved, mask, spacing, maps.voxel_um)
+        write_tifxyz(os.path.join(a.out, os.path.basename(os.path.normpath(folder))), moved, mask, spacing, maps.voxel_um, finer)
+
+
+if __name__ == "__main__":
+    main()

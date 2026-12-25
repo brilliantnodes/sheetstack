@@ -136,6 +136,11 @@ def test_one_sheet_further_or_two():
         density[40 : 40 + int(1.45 * one) + 2] = windings * 1.1 / (1.45 * one)
         c = Counter(um, density, np.ones(shape[1:], bool))
         assert (c.doubt(zero, zero + 1.45 * one) < 0.7).all() == wanted
+    # in a loose stack a sheet may be twice as far away, or touch all the same; two that touch are as far away as one
+    density = np.full(shape, 1.08 / (2 * one), np.float32)
+    density[40 : 40 + int(2 * one) + 2] = 1.08 / one
+    c = Counter(um, density, np.ones(shape[1:], bool))
+    assert c.doubt(zero - 2 * one, zero).max() < 0.3 and c.doubt(zero, zero + one).max() < 0.3 and c.doubt(zero, zero + 2 * one).min() > 2
 
 
 def test_parts_are_cut_at_thin_bridges():
@@ -146,21 +151,32 @@ def test_parts_are_cut_at_thin_bridges():
     assert set(np.unique(p)) == {0, 1, 2} and p[10, 10] == 1 and p[10, 40] == 2 and p[36, 3] == 0
 
 
-def test_public_maps_are_found_by_name(monkeypatch):
-    maps = "PHerc0800/representations/predictions/"
+def test_maps_are_found_in_the_public_bucket(monkeypatch):
+    surface, wave = "{}-surface-20260413222639-surface-m7-L{}-th0.2.zarr", "{}-lasagna-20260419180421{}"
     bucket = {
-        maps + "surfaces/": ["20250521135224-surface-20260413222639-surface-m7-L0-th0.2.zarr", "20250521135224-surface-20260101000000-other.zarr"],
-        maps + "lasagna/": ["20250521135224-lasagna-20260419180421"],
-        maps + "lasagna/20250521135224-lasagna-20260419180421/": ["PHerc0800_cos.ome.zarr", "PHerc0800_grad_mag.ome.zarr", "PHerc0800_nx.ome.zarr"],
+        "PHerc0800/representations/predictions/surfaces/": [surface.format("20250521135224", 0), "20250521135224-surface-other-L0.zarr"],
+        "PHerc0800/representations/predictions/lasagna/": [wave.format("20250521135224", "")],
+        f"PHerc0800/representations/predictions/lasagna/{wave.format('20250521135224', '')}/": ["PHerc0800_cos.ome.zarr", "PHerc0800_grad_mag.ome.zarr", "PHerc0800_nx.ome.zarr"],
         "PHerc0800/volumes/": ["20250521135224-8.640um-1.2m-116keV-masked.zarr", "20250521135224-8.640um-1.2m-116keV.zarr"],
+        # two scans, the finer one looked at four times coarser
+        "PHerc0814/representations/predictions/surfaces/": [surface.format("20250804134230", 0), surface.format("20260309142202", 2)],
+        "PHerc0814/representations/predictions/lasagna/": [wave.format("20260309142202", "-L2")],
+        f"PHerc0814/representations/predictions/lasagna/{wave.format('20260309142202', '-L2')}/": ["PHerc0814-las_cos.ome.zarr", "PHerc0814-las_grad_mag.ome.zarr"],
+        "PHerc0814/volumes/": ["20250804134230-9.362um-1.2m-113keV-masked.zarr", "20260309142202-2.399um-0.2m-78keV-masked.zarr"],
     }
     monkeypatch.setattr(opendata, "_inside", lambda folder: bucket.get(folder, []))
     a = opendata.find("PHerc0800")
-    assert a.voxel_um == 8.64 and a.prediction.endswith("surface-m7-L0-th0.2.zarr/0") and a.scan.endswith("116keV-masked.zarr/2")
+    assert a.voxel_um == 8.64 and a.finer == 1 and a.prediction.endswith("surface-m7-L0-th0.2.zarr/0") and a.scan.endswith("116keV-masked.zarr/2")
     assert a.phase.endswith("_cos.ome.zarr/2") and a.density.endswith("_grad_mag.ome.zarr/2")
+    a = opendata.find("PHerc0814", "20260309142202")
+    assert a.voxel_um == pytest.approx(9.596) and a.finer == 4 and a.prediction.endswith("surface-m7-L2-th0.2.zarr/0") and a.scan.endswith("78keV-masked.zarr/4")
+    assert a.phase.endswith("_cos.ome.zarr/4") and a.density.endswith("_grad_mag.ome.zarr/4")
+    assert opendata.find("PHerc0814", "20250804134230").phase is None
+    with pytest.raises(ValueError, match="say with --scan .*20250804134230 .9.362 um., 20260309142202 .2.399 um."):
+        opendata.find("PHerc0814")
     with pytest.raises(ValueError, match="no surface prediction for scan 2024"):
         opendata.find("PHerc0800", "2024")
-    with pytest.raises(ValueError, match="none found"):
+    with pytest.raises(ValueError, match="no surface prediction in the public data"):
         opendata.find("PHerc9999")
 
 

@@ -53,8 +53,9 @@ def normals(points: np.ndarray, sigma: float = 1.5) -> np.ndarray:
 # ---------------------------------------------------------------------------------------------------------------- tifxyz
 
 
-def read_tifxyz(folder: str) -> tuple[np.ndarray, np.ndarray, tuple[float, float]]:
-    """-> points, mask, and the distance between neighbouring grid points along columns and rows, in voxels."""
+def read_tifxyz(folder: str, finer: int = 1) -> tuple[np.ndarray, np.ndarray, tuple[float, float]]:
+    """-> points, mask, and the distance between neighbouring grid points along columns and rows, in voxels. finer: the
+    surface is drawn on a grid with so many voxels along one of ours."""
     points = np.stack([tifffile.imread(os.path.join(folder, f"{a}.tif")).astype(np.float64) for a in "zyx"], -1)
     mask = (points > 0).all(-1) & np.isfinite(points).all(-1)
     extra = os.path.join(folder, "mask.tif")
@@ -65,13 +66,14 @@ def read_tifxyz(folder: str) -> tuple[np.ndarray, np.ndarray, tuple[float, float
             mask &= m > 0
     with open(os.path.join(folder, "meta.json")) as f:
         scale = json.load(f)["scale"]
-    return points, mask, (1 / scale[0], 1 / scale[1])
+    return (points + 0.5) / finer - 0.5, mask, (1 / scale[0] / finer, 1 / scale[1] / finer)
 
 
-def write_tifxyz(folder: str, points: np.ndarray, mask: np.ndarray, spacing: tuple[float, float], voxel_um: float | None = None, **more) -> dict:
+def write_tifxyz(folder: str, points: np.ndarray, mask: np.ndarray, spacing: tuple[float, float], voxel_um: float | None = None, finer: int = 1, **more) -> dict:
     """Write a surface the way VC3D and the other tools read it: -1 where there is no papyrus. Places are rounded to 1/16
-    voxel and stored as differences, which halves the files."""
+    voxel and stored as differences, which halves the files. finer: as in `read_tifxyz`."""
     os.makedirs(folder, exist_ok=True)
+    points, spacing = (points + 0.5) * finer - 0.5, (spacing[0] * finer, spacing[1] * finer)
     p = np.where(mask[..., None], np.round(points * 16) / 16, -1).astype(np.float32)
     for k, a in enumerate("zyx"):
         tifffile.imwrite(os.path.join(folder, f"{a}.tif"), p[..., k], compression="zlib", predictor=3)
@@ -86,7 +88,7 @@ def write_tifxyz(folder: str, points: np.ndarray, mask: np.ndarray, spacing: tup
         "scale": [1 / spacing[0], 1 / spacing[1]],
         "bbox": [inside.min(0)[::-1].tolist(), inside.max(0)[::-1].tolist()] if len(inside) else [[-1] * 3, [-1] * 3],
         "area_vx2": float(quads.sum()),
-        **({"area_cm2": float(quads.sum() * (voxel_um * 1e-4) ** 2)} if voxel_um else {}),
+        **({"area_cm2": float(quads.sum() * (voxel_um / finer * 1e-4) ** 2)} if voxel_um else {}),
         **more,
     }
     with open(os.path.join(folder, "meta.json"), "w") as f:
