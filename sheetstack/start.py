@@ -49,9 +49,9 @@ def rays(density: Volume, coarser: int, middle: np.ndarray, heights: np.ndarray)
     return count, radius, centre
 
 
-def turn(count: np.ndarray, radius: np.ndarray, centre: np.ndarray, heights: np.ndarray, number: float) -> tuple[np.ndarray, np.ndarray] | None:
-    """The surface where the count reaches a number, once around the scroll -> points, mask; or nothing, if less than a
-    tenth of the way around the scroll goes that far."""
+def turn(count: np.ndarray, radius: np.ndarray, centre: np.ndarray, heights: np.ndarray, number: float, overlap: float = 0) -> tuple[np.ndarray, np.ndarray] | None:
+    """The surface where the count reaches a number, once around the scroll and so many voxels further -> points, mask; or
+    nothing, if less than a tenth of the way around the scroll goes that far."""
     inside = count[..., -1] > number + 1
     if inside.mean() < 0.1:
         return None
@@ -62,10 +62,10 @@ def turn(count: np.ndarray, radius: np.ndarray, centre: np.ndarray, heights: np.
     at = calm(np.where(inside, at, usual) * share) / calm(share)
     angle = np.linspace(-np.pi, np.pi, ANGLES, endpoint=False)
     around = np.stack([np.broadcast_to(heights[:, None], at.shape), centre[:, :1] + np.sin(angle) * at, centre[:, 1:] + np.cos(angle) * at], -1)
-    around = np.concatenate([around, around[:, :1]], 1)
+    around = np.concatenate([around, around], 1)
     long = np.r_[0, np.cumsum(np.linalg.norm(np.diff(around.mean(0), axis=0), axis=-1))]
-    column = np.interp(np.arange(0, long[-1], EVERY), long, np.arange(len(long)))
-    low = np.minimum(column.astype(int), ANGLES - 1)
+    column = np.interp(np.arange(0, min(long[ANGLES] + overlap, long[-1]), EVERY), long, np.arange(len(long)))
+    low = np.minimum(column.astype(int), len(long) - 2)
     points = around[:, low] + (column - low)[:, None] * (around[:, low + 1] - around[:, low])
     return points, inside[:, np.round(column).astype(int) % ANGLES]
 
@@ -82,6 +82,7 @@ def main():
     p.add_argument("--height", type=float, nargs="*", help="lower edges of the surfaces, in voxels of that grid (default: the whole scroll)")
     p.add_argument("--tall", type=float, default=800, help="height of a surface in voxels of the prediction (default 800)")
     p.add_argument("--turn", type=float, nargs="*", help="counted from the middle outwards (default: every fifth, as five sheets are found around each)")
+    p.add_argument("--overlap", type=float, default=200, help="so many voxels of the prediction a surface goes on after a full turn, so that pages close without a gap (default 200)")
     a = p.parse_args()
     from .opendata import Addresses, find, middle_of
 
@@ -112,7 +113,7 @@ def main():
         heights = np.arange(start, start + a.tall + 1, EVERY)
         count, radius, centre = rays(density, coarser, middle, heights)
         for number in a.turn or np.arange(INNERMOST, count[..., -1].max(), 5):
-            surface = turn(count, radius, centre, heights, number)
+            surface = turn(count, radius, centre, heights, number, a.overlap)
             if surface is None:
                 continue
             name = f"z{round((start + 0.5) * finer - 0.5):05d}_t{number:03g}"

@@ -494,7 +494,7 @@ def main():
     with open(os.path.join(a.sheets, f"{sheets[0].surface}.json")) as f:
         report = json.load(f)
     um, maps = report["voxel_um"], None
-    if "scan" in report["maps"] and not a.no_flat:
+    if "scan" in report.get("maps", {}) and not a.no_flat:
         from .opendata import Addresses
         from .pipeline import Maps
 

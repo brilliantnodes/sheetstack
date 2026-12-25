@@ -32,4 +32,6 @@ def test_turns_are_counted_from_the_middle(tmp_path, monkeypatch):
         radius = np.linalg.norm((points - middle(points[..., 0]))[..., 1:], axis=-1)
         assert np.abs(radius - number * 1000 / WINDINGS).max() < 2
         step = np.linalg.norm(np.diff(points, axis=1), axis=-1)
-        assert np.abs(step / 20 - 1).max() < 0.1 and abs(points.shape[1] - 2 * np.pi * radius.mean() / 20) < 2  # once around
+        assert np.abs(step / 20 - 1).max() < 0.1 and abs(points.shape[1] - (2 * np.pi * radius.mean() + 200) / 20) < 2  # once around and 200 voxels more
+        end, beginning = points[:, -1], points[:, :20]
+        assert np.linalg.norm(end[:, None] - beginning, axis=-1).min(1).max() < 12  # where its end lies on its beginning
