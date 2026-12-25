@@ -16,24 +16,32 @@ from .surface import STEP, at_places, cells, continue_over_holes, spread, unit
 BLOCK = 4  # grid points along each side of the blocks the flat places are worked out on
 
 
-def lay_flat(points: np.ndarray, trust: np.ndarray, rounds: int = 5, cut: float = 0.3, longest: float = 1.25) -> tuple[np.ndarray, np.ndarray]:
-    """points [rows, columns, 3], one unit apart if they were even -> where each of them belongs on a flat sheet, as
-    (row, column). Every step between neighbours should keep its length and its angles; the directions are turned until
-    they agree with each other (as rigid as possible, Liu et al. 2008). Steps that cannot be kept, by more than `cut`,
-    count less in a second pass. Steps longer than `longest` are taken for no longer than that: a surface that is torn in
-    crushed papyrus must not grow without end."""
-    rows, columns = points.shape[:2]
-    a, b = pairs(rows, columns)
-    flat = points.reshape(-1, 3)
-    # the pair of upright directions in the surface that is nearest to the two directions of the grid
+def directions(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The pair of upright directions in a surface that is nearest to the two directions of its grid -> [n, 3] each."""
     u, v = unit(np.gradient(points, axis=0)).reshape(-1, 3), unit(np.gradient(points, axis=1)).reshape(-1, 3)
     half, across = unit(u + v), unit(u - v)
-    first, second = unit(half + across), unit(half - across)
-    step = flat[b] - flat[a]
+    return unit(half + across), unit(half - across)
+
+
+def lay_flat(points: np.ndarray, trust: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """points [rows, columns, 3], one unit apart if they were even -> where each of them belongs on a flat sheet, as
+    (row, column)."""
+    a, b = pairs(*points.shape[:2])
+    trust = np.minimum(trust.ravel()[a], trust.ravel()[b])
+    row, column = lay_flat_graph(points.reshape(-1, 3), *directions(points), a, b, trust)
+    return row.reshape(points.shape[:2]), column.reshape(points.shape[:2])
+
+
+def lay_flat_graph(points, first, second, a, b, trust, rounds: int = 5, cut: float = 0.3, longest: float = 1.25) -> tuple[np.ndarray, np.ndarray]:
+    """The same for points in any order [n, 3], with their directions down and along, and steps from points a to points b.
+    Every step should keep its length and its angles; the directions are turned until they agree with each other (as
+    rigid as possible, Liu et al. 2008). Steps that cannot be kept, by more than `cut`, count less in a second pass.
+    Steps longer than `longest` are taken for no longer than that: a surface that is torn in crushed papyrus must not
+    grow without end."""
+    step = points[b] - points[a]
     step *= np.minimum(1, longest / np.maximum(np.linalg.norm(step, axis=-1, keepdims=True), 1e-9))
     seen = [(step * first[k]).sum(-1) + 1j * (step * second[k]).sum(-1) for k in (a, b)]  # from both ends
-    trust = np.minimum(trust.ravel()[a], trust.ravel()[b])
-    n, weight, turn = len(flat), trust, np.ones(len(flat), complex)
+    n, weight, turn = len(points), trust, np.ones(len(points), complex)
     collect = lambda at, z: np.bincount(at, z.real, n) + 1j * np.bincount(at, z.imag, n)
     for again in range(2):
         solve = least_squares(a, b, weight, np.full(n, 1e-9)).solve
@@ -45,7 +53,7 @@ def lay_flat(points: np.ndarray, trust: np.ndarray, rounds: int = 5, cut: float 
             turn = collect(a, weight * got * seen[0].conj()) + collect(b, weight * got * seen[1].conj())
             turn /= np.maximum(np.abs(turn), 1e-9)
         weight = trust * np.maximum(1 / (1 + (np.abs(got - 0.5 * (turn[a] * seen[0] + turn[b] * seen[1])) / cut) ** 2), 0.03)
-    return place.real.reshape(rows, columns), place.imag.reshape(rows, columns)
+    return place.real, place.imag
 
 
 def even(points: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

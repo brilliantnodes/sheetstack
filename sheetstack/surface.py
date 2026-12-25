@@ -69,12 +69,12 @@ def read_tifxyz(folder: str) -> tuple[np.ndarray, np.ndarray, tuple[float, float
 
 
 def write_tifxyz(folder: str, points: np.ndarray, mask: np.ndarray, spacing: tuple[float, float], voxel_um: float | None = None, **more) -> dict:
-    """Write a surface the way VC3D and the other tools read it: -1 where there is no papyrus. Places are rounded to 1/32
-    voxel, which makes the files a quarter smaller."""
+    """Write a surface the way VC3D and the other tools read it: -1 where there is no papyrus. Places are rounded to 1/16
+    voxel and stored as differences, which halves the files."""
     os.makedirs(folder, exist_ok=True)
-    p = np.where(mask[..., None], np.round(points * 32) / 32, -1).astype(np.float32)
+    p = np.where(mask[..., None], np.round(points * 16) / 16, -1).astype(np.float32)
     for k, a in enumerate("zyx"):
-        tifffile.imwrite(os.path.join(folder, f"{a}.tif"), p[..., k], compression="zlib")
+        tifffile.imwrite(os.path.join(folder, f"{a}.tif"), p[..., k], compression="zlib", predictor=3)
     quads = quad_areas(points, mask)
     inside = points[mask]
     name = more.pop("name", os.path.basename(os.path.normpath(folder)))

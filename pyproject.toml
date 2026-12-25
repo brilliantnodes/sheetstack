@@ -28,6 +28,7 @@ test = ["pytest>=8"]
 
 [project.scripts]
 sheetstack = "sheetstack.__main__:main"
+sheetstack-join = "sheetstack.join:main"
 
 [tool.hatch.version]
 path = "sheetstack/__init__.py"

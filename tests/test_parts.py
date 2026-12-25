@@ -62,7 +62,7 @@ def test_tifxyz_there_and_back(tmp_path):
     points, mask = r.uniform(100, 5000, (12, 17, 3)), r.random((12, 17)) > 0.2
     write_tifxyz(str(tmp_path / "s"), points, mask, (20, 20), 9.362, sheet=3)
     p, m, spacing = read_tifxyz(str(tmp_path / "s"))
-    assert (m == mask).all() and spacing == (20, 20) and np.abs(p - points)[mask].max() < 0.02
+    assert (m == mask).all() and spacing == (20, 20) and np.abs(p - points)[mask].max() <= 1 / 32
     meta = json.loads((tmp_path / "s" / "meta.json").read_text())
     assert meta["format"] == "tifxyz" and meta["scale"] == [0.05, 0.05] and meta["sheet"] == 3 and meta["area_cm2"] > 0
 
