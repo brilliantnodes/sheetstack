@@ -42,6 +42,8 @@ from sheetstack.surface import read_tifxyz, unit
 FOLDER = "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHercParis4/representations/spiral/20260411134726-spiral-dataset-20261019084150/"
 UM = 9.6
 ON = 4.0  # voxels: nearer than that, a place is on the checked surface; its next turn is 21 voxels away on average
+ASIDE = 3.6  # voxels: and it must be right above one of the points looked at, which are 5 voxels apart, not beside an edge
+NEAR = 15.0  # voxels: a crossing of the winding model that near to a certain sheet is compared with it
 MM = (2, 5, 10, 20, 30)
 STACK = ("m2", "m1", "0", "p1", "p2")
 
@@ -126,7 +128,7 @@ class Checked:
             some = np.isfinite(far)
             here, far, k = here[some], far[some], k[some]
             above = np.abs(((places[here] - fine[k]) * normal[k % len(r)]).sum(-1))
-            on = (above < ON) & (far < np.hypot(ON, 3.6))  # and not beside its edge
+            on = (above < ON) & (far**2 - above**2 < ASIDE**2)
             out[here[on]] = turn[k[on]]
         return out
 
@@ -167,6 +169,12 @@ def on_grid(angle):
     return angle + (np.unwrap(middle, period=1) - middle)[:, None]
 
 
+def turns_between(turn0, angle0, turn1, angle1):
+    """How many turns lie between two places above each other. The turn grows along a sheet too, by the angle between them."""
+    beside = angle1 - angle0
+    return np.round(turn1 - turn0 - (beside - np.round(beside)))
+
+
 def pairs(table, row, winding, part, spacing):
     """Two points of one part, so many millimetres apart along a row or a column: on the same winding?"""
     for mm in MM:
@@ -178,8 +186,9 @@ def pairs(table, row, winding, part, spacing):
                 table.add(row, f"{mm} mm", (winding[a] == winding[b])[both])
 
 
-def surfaces(checked: Checked, kinds: dict[str, str], table: Table):
-    """kinds: name -> folder of surfaces; "sheets" holds stacks, "spiral" what sheetstack-spiral wrote."""
+def surfaces(checked: Checked, kinds: dict[str, str], table: Table) -> np.ndarray:
+    """kinds: name -> folder of surfaces; "sheets" holds stacks, "spiral" what sheetstack-spiral wrote. -> all points of
+    certain parts."""
     jobs = []
     for kind, folder in kinds.items():
         if kind == "sheets":
@@ -192,20 +201,23 @@ def surfaces(checked: Checked, kinds: dict[str, str], table: Table):
     every = [points.reshape(-1, 3) for stack in read for points, *_ in stack]
     turns = iter(np.split(checked.turns(np.concatenate(every)), np.cumsum([len(q) for q in every])[:-1]))
     for (kind, name, _), stack in zip(jobs, read):
-        windings = []
+        places = []
         for points, whole, parts, spacing in stack:
-            winding = np.round(next(turns).reshape(whole.shape) - on_grid(checked.angle(points)))
-            windings.append(np.where(whole, winding, np.nan))
-            pairs(table, kind if kind != "sheets" else "sheets, everywhere", windings[-1], whole.astype(int), spacing)
+            turn, angle = np.where(whole, next(turns).reshape(whole.shape), np.nan), checked.angle(points)
+            places.append((turn, angle))
+            winding = np.round(turn - on_grid(angle))
+            pairs(table, kind if kind != "sheets" else "sheets, everywhere", winding, whole.astype(int), spacing)
             if kind == "sheets":
-                pairs(table, "sheets, certain", windings[-1], parts, spacing)
-        apart = [b - a for a, b in zip(windings, windings[1:])]
+                pairs(table, "sheets, certain", winding, parts, spacing)
+        apart = [turns_between(*a, *b) for a, b in zip(places, places[1:])]
         seen = np.concatenate([a[np.isfinite(a)] for a in apart]) if apart else np.zeros(0)
         if len(seen):
             way = 1 if np.median(seen) > 0 else -1  # which side faces the outside
             for a, (_, w0, p0, _), (_, w1, p1, _) in zip(apart, stack, stack[1:]):
                 table.add("sheets, everywhere", "neighbours", (a == way)[np.isfinite(a) & w0 & w1])
                 table.add("sheets, certain", "neighbours", (a == way)[np.isfinite(a) & (p0 > 0) & (p1 > 0)])
+    sure = [points[parts > 0] for (kind, *_), stack in zip(jobs, read) if kind == "sheets" for points, _, parts, _ in stack]
+    return np.concatenate(sure) if sure else np.zeros((0, 3))
 
 
 def numbered(checked: Checked, table: Table, row: str, points: np.ndarray, number: np.ndarray, group: np.ndarray, most: int = 4):
@@ -216,8 +228,7 @@ def numbered(checked: Checked, table: Table, row: str, points: np.ndarray, numbe
         a, b = np.arange(len(points) - k), np.arange(k, len(points))
         use = (group[a] == group[b]) & np.isfinite(turn[a] + turn[b])
         a, b = a[use], b[use]
-        beside = angle[b] - angle[a]
-        found, said = np.round(turn[b] - turn[a] - (beside - np.round(beside))), number[b] - number[a]
+        found, said = turns_between(turn[a], angle[a], turn[b], angle[b]), number[b] - number[a]
         for far in range(1, most + 1):
             table.add(row, f"{far} apart", (found == said)[np.abs(said) == far])
         table.add(row, "all of them", (found == said)[(np.abs(said) >= 1) & (np.abs(said) <= most)])
@@ -327,18 +338,22 @@ def main():
     p.add_argument("--json", help="write the counts behind the tables to this file")
     a = p.parse_args()
     kinds = dict(f.split("=", 1) for f in a.folders)
-    checked, table = Checked(a.data, a.band), Table()
+    checked, table, sure = Checked(a.data, a.band), Table(), np.zeros((0, 3))
     if a.traces:
         found = traces(checked, a.traces)
         print(f"{len(found)} fibre traces, half of them longer than {np.median([np.linalg.norm(np.diff(q, axis=0), axis=-1).sum() for q in found]) * UM / 1000:.1f} mm")
         along_traces(checked, table, found)
     if kinds:
-        surfaces(checked, kinds, table)
+        sure = surfaces(checked, kinds, table)
     table.show([f"{mm} mm" for mm in MM] + ["neighbours"], "two points of one surface on the same turn")
     count = Table()
     numbered(checked, count, "notes made by hand", *notes(fetched(a.data, "relative_windings.json")))
     if a.rays:
-        numbered(checked, count, "winding model", *winding_model(a.data, checked, a.rays))
+        crossings = winding_model(a.data, checked, a.rays)
+        numbered(checked, count, "winding model", *crossings)
+        if len(sure):
+            there = np.isfinite(cKDTree(sure).query(crossings[0], distance_upper_bound=NEAR, workers=-1)[0])
+            numbered(checked, count, "winding model, near certain sheets", *(q[there] for q in crossings))
     if "spiral" in kinds:
         numbered(checked, count, "notes of sheetstack", *notes(os.path.join(kinds["spiral"], "relative_windings.json")))
     count.show(["1 apart", "2 apart", "3 apart", "4 apart", "all of them"], "two places so many turns apart")
