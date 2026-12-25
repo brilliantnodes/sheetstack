@@ -15,16 +15,17 @@ import argparse
 import json
 import os
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from heapq import heappop, heappush
 from itertools import combinations
 
 import numpy as np
 import tifffile
 from scipy.interpolate import LinearNDInterpolator
-from scipy.ndimage import distance_transform_edt, gaussian_filter, map_coordinates
+from scipy.ndimage import distance_transform_edt, gaussian_filter, label, map_coordinates
 from scipy.spatial import cKDTree
 
-from .even import directions, lay_flat_graph
+from .even import TORN, directions, lay_flat_graph
 from .follow import pairs
 from .surface import at_places, normals, quad_areas, refine, unit, write_tifxyz
 
@@ -32,6 +33,7 @@ ON = 4.5  # voxels: nearer than that, two surfaces are on the same sheet; the ne
 NEAR = 45.0  # voxels: how far around a place other sheets are looked for
 SHARED = 12  # grid points two parts must share before they say anything about each other
 ENOUGH = 100  # grid points a surface must have on both sides of a gap before it says that they are on one sheet
+AROUND = 15  # grid points: so far around its certain places a sheet is shown on a page
 
 
 @dataclass
@@ -59,6 +61,11 @@ class Page:
 def nearest_inside(points: np.ndarray, mask: np.ndarray) -> np.ndarray:
     """Points outside the papyrus take the place of the nearest one inside."""
     return points[tuple(distance_transform_edt(~mask, return_distances=False, return_indices=True))]
+
+
+def between(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The direction halfway between two normals, whichever side of the papyrus either of them points to."""
+    return unit(a + np.where((a * b).sum(-1, keepdims=True) < 0, -b, b))
 
 
 def read(folder: str, names: list[str] | None = None) -> list[Sheet]:
@@ -117,7 +124,7 @@ def relations(sheets: list[Sheet]) -> tuple[dict, dict]:
             at_a, at_b = where[i][here], where[j][there]
             step = points[j][there] - points[i][here]
             # in a bend, the chord between two points of one sheet is upright to the mean of the normals at its ends
-            normal = unit(a.normal[tuple(at_a.T)] + b.normal[tuple(at_b.T)])
+            normal = between(a.normal[tuple(at_a.T)], b.normal[tuple(at_b.T)])
             off = (step * normal).sum(-1)
             beside = np.linalg.norm(step - off[:, None] * normal, axis=-1) < 0.8 * max(b.spacing)
             on = beside & (np.abs(off) < ON)
@@ -194,6 +201,89 @@ def group(sheets: list[Sheet], shared: dict) -> tuple[np.ndarray, dict]:
     return np.array([page(k) for k in up]), places
 
 
+def rough_places(sheets: list[Sheet], mine: list[np.ndarray], meet: dict) -> dict:
+    """Where every part of a page lies on it: {part: (turn, shift)}, for the rows and columns of its sheet. The way goes
+    from part to part where they lie on each other, over most places first; the grid of its own sheet tells the place of a
+    part only if it lies on no other."""
+    ways, tie = defaultdict(list), 0
+    frames = [np.stack(directions(s.points / s.spacing[0]), 1).reshape(*s.mask.shape, 2, 3) for s in sheets]
+    size = {k: n for s, m in zip(sheets, mine) for k, n in zip(*(a.tolist() for a in np.unique(s.parts[m], return_counts=True)))}
+
+    def way(sure, a, b, turn, shift):
+        ways[a].append((sure, b, turn, shift))
+        ways[b].append((sure, a, turn.T, -turn.T @ shift))
+
+    for (i, j), at in meet.items():
+        parts = np.stack([sheets[i].parts[at[:, 0], at[:, 1]], sheets[j].parts[at[:, 2], at[:, 3]]], -1)
+        for a, b in np.unique(parts, axis=0).tolist():
+            if a in size and b in size:
+                r, c, y, x = at[(parts == (a, b)).all(-1)].T
+                left, _, right = np.linalg.svd(np.einsum("nik,njk->ij", frames[i][r, c], frames[j][y, x]))
+                turn = left @ right
+                way(len(r), a, b, turn, np.array([r.mean(), c.mean()]) - turn @ [y.mean(), x.mean()])
+    for s, m in zip(sheets, mine):
+        for a, b in combinations(np.unique(s.parts[m]).tolist(), 2):
+            way(min(size[a], size[b]) / m.size, a, b, np.eye(2), np.zeros(2))
+    first = max(size, key=size.get)
+    place, front = {}, [(0, 0, first, np.eye(2), np.zeros(2))]
+    while front:
+        _, _, a, turn, shift = heappop(front)
+        if a in place:
+            continue
+        place[a] = turn, shift
+        for sure, b, t, s in ways[a]:
+            if b not in place:
+                tie += 1
+                heappush(front, (-sure, tie, b, turn @ t, turn @ s + shift))
+    return place
+
+
+def cut_out(sheets: list[Sheet], mine: list[np.ndarray], meet: dict) -> tuple[list[Sheet], list[np.ndarray], list]:
+    """The pieces of a page: what its sheets show around their certain places; for every piece the certain grid points
+    that belong to the page; and the links between the pieces.
+
+    A page can run on for more than one turn of the scroll. Then it may hold two parts of one sheet of a stack that lie a
+    whole turn apart, if the count slipped on the way from one to the other. These become two pieces."""
+    used = [i for i, m in enumerate(mine) if m.any()]
+    meet = {(used.index(i), used.index(j)): at for (i, j), at in meet.items() if i in used and j in used}
+    sheets, mine = [sheets[i] for i in used], [mine[i] for i in used]
+    place, number, corner = rough_places(sheets, mine, meet), {}, []
+    pieces, own, links = [], [], []
+
+    def lost(a, b, at_a, at_b, far):
+        """Do two parts put one point at two places of the page, more than a rough guess may be wrong?"""
+        return np.linalg.norm(place[a][0] @ at_a + place[a][1] - place[b][0] @ at_b - place[b][1]) > 20 + 0.1 * far
+
+    for s, m in zip(sheets, mine):
+        parts, sizes = np.unique(s.parts[m], return_counts=True)
+        middle = {k: np.argwhere(s.parts == k).mean(0) for k in parts.tolist()}
+        groups = []
+        for k in parts[np.argsort(-sizes)].tolist():
+            for g in groups:
+                if any(not lost(q, k, middle[k], middle[k], np.linalg.norm(middle[q] - middle[k])) for q in g):
+                    g.append(k)
+                    break
+            else:
+                groups.append([k])
+        far, at = distance_transform_edt(s.parts == 0, return_indices=True)
+        nearest = s.parts[tuple(at)]
+        for g in groups:
+            shown = s.mask & (far <= AROUND) & np.isin(nearest, g)
+            window = tuple(slice(k.min(), k.max() + 1) for k in np.nonzero(shown))
+            number.update(dict.fromkeys(g, len(pieces)))
+            corner.append([w.start for w in window])
+            own.append(np.isin(s.parts, g)[window])
+            pieces.append(replace(s, mask=shown[window], **{k: getattr(s, k)[window] for k in ("points", "normal", "parts", "chance")}))
+    for (i, j), at in meet.items():
+        a, b = (sheets[k].parts[tuple(at[:, q].T)] for k, q in ((i, slice(0, 2)), (j, slice(2, 4))))
+        for p, q in np.unique(np.stack([a, b], -1), axis=0).tolist():
+            if p in number and q in number:
+                here = at[(a == p) & (b == q)]
+                if not lost(p, q, here[:, :2].mean(0), here[:, 2:].mean(0), 0):
+                    links.append((number[p], number[q], here - (corner[number[p]] + corner[number[q]])))
+    return pieces, own, links
+
+
 def lay_together(sheets: list[Sheet], links: list[tuple[int, int, np.ndarray]], every: int) -> list[tuple[np.ndarray, np.ndarray]]:
     """Every `every`-th grid point of all sheets on one flat page -> row and column of each. links: sheet, sheet, and the
     grid points that meet."""
@@ -217,21 +307,14 @@ def lay_together(sheets: list[Sheet], links: list[tuple[int, int, np.ndarray]], 
 
 def put_together(sheets: list[Sheet], mine: list[np.ndarray], meet: dict) -> Page:
     """mine: for every sheet the certain grid points that belong to the page."""
-    used = [i for i, m in enumerate(mine) if m.any()]
-    links = []
-    for (i, j), at in meet.items():
-        if i in used and j in used:
-            at = at[mine[i][at[:, 0], at[:, 1]] & mine[j][at[:, 2], at[:, 3]]]
-            if len(at):
-                links.append((used.index(i), used.index(j), at))
-    sheets, mine = [sheets[i] for i in used], [mine[i] for i in used]
+    sheets, mine, links = cut_out(sheets, mine, meet)
     every = 1 if sum(s.mask.size for s in sheets) < 300_000 else 2
     flat = lay_together(sheets, links, every)
     inside = [s.mask[::every, ::every] for s in sheets]
     low = [min(q[k][m].min() for q, m in zip(flat, inside)) for k in (0, 1)]
     flat = [[q[k] - low[k] + 1 for k in (0, 1)] for q in flat]
     shape = tuple(int(max(q[k][m].max() for q, m in zip(flat, inside))) + 3 for k in (0, 1))
-    points, strongest, total, most = np.zeros((*shape, 3)), np.zeros((*shape, 3)), np.zeros(shape), np.zeros(shape)
+    points, strongest, normal, total, most = (np.zeros((*shape, *k)) for k in ((3,), (3,), (3,), (), ()))
     certain, chance, source = np.zeros(shape, bool), np.zeros(shape), np.zeros(shape, int)
     laid = []
     for number, (s, own, q, m) in enumerate(zip(sheets, mine, flat, inside), 1):
@@ -250,6 +333,7 @@ def put_together(sheets: list[Sheet], mine: list[np.ndarray], meet: dict) -> Pag
         total[window] += weight
         more = weight > most[window]
         strongest[window][more], source[window][more], most[window][more] = p[more], number, weight[more]
+        normal[window][more] = at_places(s.normal, r[more], c[more])
         sure = here & (map_coordinates(own.astype(np.uint8), [np.round(r), np.round(c)], order=0, cval=0) > 0)
         laid.append((window, p, sure, look(s.chance)))
     mask = total > 0
@@ -260,7 +344,19 @@ def put_together(sheets: list[Sheet], mine: list[np.ndarray], meet: dict) -> Pag
         sure &= mask[window] & (np.linalg.norm(p - points[window], axis=-1) < ON)
         certain[window] |= sure
         chance[window] = np.maximum(chance[window], np.where(sure, right, 0))
-    return Page(points, mask, certain, chance, source, sheets)
+    worth, open_ = certain + most / max(most.max(), 1e-12), np.zeros(shape, bool)
+    for axis in (0, 1):  # where two pieces do not go on in each other, the page stays open
+        a, b = (tuple(k if axis == q else slice(None) for q in (0, 1)) for k in (slice(None, -1), slice(1, None)))
+        step = points[b] - points[a]
+        leap = np.abs((step * between(normal[a], normal[b])).sum(-1)) > ON
+        leap = mask[a] & mask[b] & (leap | (np.linalg.norm(step, axis=-1) > TORN * sheets[0].spacing[axis]))
+        open_[a] |= leap & (worth[a] < worth[b])
+        open_[b] |= leap & (worth[a] >= worth[b])
+    mask &= ~open_
+    islands, _ = label(mask, np.ones((3, 3)))
+    mask &= np.isin(islands, islands[certain & mask])
+    certain &= mask
+    return Page(points, mask, certain, np.where(certain, chance, 0), source, sheets)
 
 
 def pages(sheets: list[Sheet], least: int = 300, log=None):
