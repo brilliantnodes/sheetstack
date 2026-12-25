@@ -1,0 +1,112 @@
+"""Input for the spiral fit: certain parts as surface patches, and notes that say how many windings lie between them.
+
+The spiral fit of the Vesuvius Challenge (https://github.com/ScrollPrize/villa/tree/main/spiral-fitting) unrolls a whole
+scroll at once. Two of the things it feeds on are slow to make by hand: small surfaces that stay on one winding, and
+points of which one knows how many windings they are apart. A stack holds both. Every connected certain part becomes a
+patch, and every few millimetres the certain sheets above each other are noted down.
+
+    sheetstack-spiral sheets/PHerc0800 spiral/PHerc0800
+
+writes `patches`, a folder of tifxyz surfaces, and `relative_windings.json`, a VC3D point collection for every place.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from itertools import groupby
+
+import numpy as np
+from scipy.ndimage import binary_erosion
+
+from .join import Sheet, read
+from .surface import write_tifxyz
+
+EDGE = 2  # grid points: the fit cuts off the outermost one of a patch, so notes keep this far away from the edge
+
+
+def turning(sheets: list[Sheet]) -> float:
+    """The angle through which a stack goes round the scroll, in radians; above zero if the sheets with the higher numbers
+    lie further out. Of two sheets the outer one is the longer one, by the angle times their distance."""
+    angle = np.zeros(2)
+    for a, b in zip(sheets, sheets[1:]):
+        both = a.mask & b.mask
+        apart = np.median(np.linalg.norm(b.points - a.points, axis=-1)[both])
+        for axis in (0, 1):
+            n = both.shape[axis]
+            there = both.take(range(1, n), axis) & both.take(range(n - 1), axis)
+            longer = np.linalg.norm(np.diff(b.points, axis=axis), axis=-1) - np.linalg.norm(np.diff(a.points, axis=axis), axis=-1)
+            angle[axis] += longer[there].sum() / apart / max(there.any(axis).sum(), 1)
+    return float(angle[np.abs(angle).argmax()] / max(len(sheets) - 1, 1))
+
+
+def notes(sheets: list[Sheet], every: tuple[int, int]) -> list[list[tuple[int, np.ndarray]]]:
+    """In every block of so many grid points the place where most sheets in a row are certain: [(number of the sheet,
+    point), ...]. A sheet that is not certain ends the row: beyond it the count may be off by one."""
+    square = np.ones((2 * EDGE + 1,) * 2, bool)
+    sure = np.stack([binary_erosion(s.parts > 0, square) for s in sheets])
+    row = sure.astype(int)  # how many certain sheets in a row end with this one
+    for k in range(1, len(sheets)):
+        row[k] = np.where(sure[k], row[k - 1] + 1, 0)
+    longest, last = row.max(0), row.argmax(0)
+    chance = np.stack([s.chance for s in sheets])
+    worth = np.where(longest > 1, longest + 0.99 * np.where(sure, chance, 1).min(0), 0)
+    found = []
+    for r in range(0, worth.shape[0], every[0]):
+        for c in range(0, worth.shape[1], every[1]):
+            block = worth[r : r + every[0], c : c + every[1]]
+            if block.any():
+                at = tuple(np.add(np.unravel_index(block.argmax(), block.shape), (r, c)))
+                found.append([(s.number, s.points[at]) for s in sheets[last[at] - longest[at] + 1 : last[at] + 1]])
+    return found
+
+
+def collection(name: str, points: list[tuple[float, np.ndarray]], first: int) -> dict:
+    """One VC3D point collection; the winding numbers in it count from an unknown start and rise outwards."""
+    return {
+        "name": name,
+        "points": {str(first + i): {"p": [round(float(v), 2) for v in p[::-1]], "wind_a": float(w) + 0.0, "creation_time": 0} for i, (w, p) in enumerate(points)},
+        "metadata": {"winding_is_absolute": False},
+        "color": [1.0, 0.6, 0.1],
+    }
+
+
+def main():
+    p = argparse.ArgumentParser(prog="sheetstack-spiral", description="Write the certain parts of stacks as input for the spiral fit of the Vesuvius Challenge.")
+    p.add_argument("sheets", help="folder with the stacks of one scroll, as sheetstack wrote them")
+    p.add_argument("out", help="folder for the patches and relative_windings.json")
+    p.add_argument("--only", nargs="*", help="names of surfaces (default: all)")
+    p.add_argument("--least", type=float, default=0.1, help="size a patch must have, in cm2 (default 0.1)")
+    p.add_argument("--every", type=float, default=3.0, help="distance between two notes, in mm (default 3)")
+    p.add_argument("--outside", choices=("p", "m"), help="the side of the stacks that faces the outside of the scroll (default: the one with the longer sheets)")
+    a = p.parse_args()
+    collections, patches, area, points = {}, 0, 0.0, 1
+    for surface, sheets in groupby(read(a.sheets, a.only), lambda s: s.surface):
+        sheets = list(sheets)
+        with open(os.path.join(a.sheets, f"{surface}.json")) as f:
+            um = json.load(f)["voxel_um"]
+        spacing = sheets[0].spacing
+        outward = {"p": np.pi, "m": -np.pi, None: turning(sheets)}[a.outside]
+        for s in sheets:
+            name = f"{surface}_{'pm'[s.number < 0] if s.number else ''}{abs(s.number)}"
+            numbers, sizes = np.unique(s.parts[s.parts > 0], return_counts=True)
+            order = np.argsort(-sizes)
+            for k, (part, size) in enumerate(zip(numbers[order], sizes[order]), 1):
+                if size * np.prod(spacing) * (um * 1e-4) ** 2 >= a.least:
+                    r, c = (slice(i.min(), i.max() + 1) for i in np.nonzero(s.parts == part))
+                    meta = write_tifxyz(os.path.join(a.out, "patches", f"{name}_{k}"), s.points[r, c], (s.parts == part)[r, c], spacing, um)
+                    patches, area = patches + 1, area + meta["area_cm2"]
+        if abs(outward) < 1:
+            print(f"{surface}: goes round the scroll by {np.degrees(outward):.0f} degrees only, which does not tell its outside; no notes without --outside", flush=True)
+            continue
+        for i, note in enumerate(notes(sheets, tuple(max(2 * EDGE + 1, round(a.every * 1000 / um / s)) for s in spacing)), 1):
+            collections[str(len(collections) + 1)] = collection(f"{surface} {i}", [(np.sign(outward) * n, q) for n, q in note], points)
+            points += len(note)
+    os.makedirs(a.out, exist_ok=True)
+    with open(os.path.join(a.out, "relative_windings.json"), "w") as f:
+        json.dump({"vc_pointcollections_json_version": "1", "collections": collections}, f, indent=1)
+    print(f"{patches} patches with {area:.1f} cm2, {len(collections)} notes on {points - 1} points in {a.out}")
+
+
+if __name__ == "__main__":
+    main()

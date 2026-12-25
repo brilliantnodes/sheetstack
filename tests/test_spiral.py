@@ -1,0 +1,69 @@
+"""What is written for the spiral fit, on a made-up scroll in which the right answer is known."""
+import json
+import sys
+
+import numpy as np
+import pytest
+from made_up import VOXEL_UM, number, rough_surface
+
+from sheetstack import spiral
+from sheetstack.join import Sheet
+from sheetstack.opendata import Addresses
+from sheetstack.pipeline import Maps, run
+from sheetstack.surface import normals, read_tifxyz, write_tifxyz
+
+
+def around(radius, degrees, sure=None):
+    """A sheet that goes round an axis, with the same grid whatever its radius."""
+    a, z = np.meshgrid(np.radians(np.linspace(0, degrees, 90)), np.arange(30) * 20.0)
+    points = np.stack([500 + z, 3000 + radius * np.sin(a), 3000 + radius * np.cos(a)], -1)
+    mask = np.ones(a.shape, bool)
+    return Sheet("a", 0, points, mask, normals(points), np.ones(a.shape, int) if sure is None else sure.astype(int), np.full(a.shape, 0.97), (20.0, 20.0))
+
+
+def test_the_longer_sheet_is_the_outer_one():
+    assert np.degrees(spiral.turning([around(r, 330) for r in (300, 311, 323)])) == pytest.approx(330, rel=0.05)
+    assert np.degrees(spiral.turning([around(r, 200) for r in (323, 311, 300)])) == pytest.approx(-200, rel=0.05)
+    assert abs(spiral.turning([around(r, 20) for r in (300, 311)])) < 1
+
+
+def test_a_note_ends_at_a_sheet_that_is_not_certain():
+    left = np.arange(90) < 45
+    sheets = [around(300 + 11 * k, 330, np.broadcast_to(sure, (30, 90))) for k, sure in enumerate((left | True, left | True, left, left | True, left))]
+    for k, s in enumerate(sheets):
+        s.number = k - 2
+    found = spiral.notes(sheets, (15, 45))
+    assert [[n for n, _ in note] for note in found] == [[-2, -1, 0, 1, 2], [-2, -1]] * 2
+    for note in found:
+        assert np.allclose([np.hypot(*(p[1:] - 3000)) for _, p in note], [300 + 11 * (n + 2) for n, _ in note])
+
+
+def test_patches_and_notes_of_a_stack(scroll, tmp_path, monkeypatch, capsys):
+    points, mask, spacing = rough_surface()
+    write_tifxyz(str(tmp_path / "rough"), points, mask, (spacing, spacing))
+    maps = Maps.open(Addresses(scroll["prediction"], VOXEL_UM, **{k: scroll[k] for k in ("scan", "phase", "density")}))
+    run(str(tmp_path / "rough"), maps, str(tmp_path / "sheets"), log=None)
+
+    call = ["sheetstack-spiral", str(tmp_path / "sheets"), str(tmp_path / "out"), "--least", "0.003", "--every", "1"]
+    monkeypatch.setattr(sys, "argv", call)
+    spiral.main()  # these sheets do not go round anything
+    assert "no notes without --outside" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", [*call, "--outside", "m"])
+    spiral.main()
+
+    patches = [read_tifxyz(str(f)) for f in sorted((tmp_path / "out" / "patches").iterdir())]
+    on = [np.round(number(p[m])).astype(int) for p, m, _ in patches]
+    assert len(patches) >= 5 and all((n == np.median(n)).mean() > 0.99 for n in on) and len({int(np.median(n)) for n in on}) == 5
+
+    document = json.loads((tmp_path / "out" / "relative_windings.json").read_text())
+    assert document["vc_pointcollections_json_version"] == "1" and len(document["collections"]) >= 4
+    names, seen, ways = set(), set(), set()
+    for c in document["collections"].values():
+        assert c["metadata"] == {"winding_is_absolute": False} and len(c["points"]) >= 2
+        names.add(c["name"])
+        seen |= set(c["points"])
+        at, wind = number(np.array([p["p"][::-1] for p in c["points"].values()])), np.array([p["wind_a"] for p in c["points"].values()])
+        assert (np.diff(wind) == -1).all()  # m is outside, so the numbers fall from m2 to p2
+        assert np.abs(np.abs(np.diff(at)) - 1).max() < 0.3
+        ways.add(np.sign(np.diff(at)).mean())
+    assert len(ways) == 1 and len(names) == len(document["collections"]) and len(seen) == sum(len(c["points"]) for c in document["collections"].values())
