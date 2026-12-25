@@ -42,14 +42,14 @@ def lay_flat(points: np.ndarray, trust: np.ndarray) -> tuple[np.ndarray, np.ndar
     return row.reshape(points.shape[:2]), column.reshape(points.shape[:2])
 
 
-def lay_flat_graph(points, first, second, a, b, trust, rounds: int = 5, cut: float = 0.3, longest: float = 1.25) -> tuple[np.ndarray, np.ndarray]:
+def lay_flat_graph(points, first, second, a, b, trust, sure=False, rounds: int = 5, cut: float = 0.3, longest: float = 1.25) -> tuple[np.ndarray, np.ndarray]:
     """The same for points in any order [n, 3], with their directions down and along, and steps from points a to points b.
     Every step should keep its length and its angles; the directions are turned until they agree with each other (as
     rigid as possible, Liu et al. 2008). Steps that cannot be kept, by more than `cut`, count less in a second pass.
     Steps longer than `longest` are taken for no longer than that, and a leap from one sheet to another gets the room of
-    one step at most: there is no papyrus in between."""
+    one step at most: there is no papyrus in between. sure: steps that are known to stay on the sheet keep their length."""
     step = points[b] - points[a]
-    most = np.where(np.linalg.norm(step, axis=-1) > TORN, 1.0, longest)
+    most = np.where(sure, np.inf, np.where(np.linalg.norm(step, axis=-1) > TORN, 1.0, longest))
     seen = [(step * first[k]).sum(-1) + 1j * (step * second[k]).sum(-1) for k in (a, b)]  # from both ends
     seen = [z * np.minimum(1, most / np.maximum(np.abs(z), 1e-9)) for z in seen]
     n, weight, turn = len(points), trust, np.ones(len(points), complex)
