@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sheetstack"
+dynamic = ["version"]
+description = "Clean, separate papyrus sheets around any rough surface of a Herculaneum scroll scan"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Brilliant Nodes" }]
+requires-python = ">=3.10"
+keywords = ["vesuvius-challenge", "herculaneum", "papyrus", "segmentation", "tifxyz", "zarr"]
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "numba>=0.60",
+    "numcodecs>=0.13",
+    "tifffile>=2024.1.30",
+    "imagecodecs>=2024.1.1",
+    "pillow>=10",
+    "requests>=2.31",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+sheetstack = "sheetstack.__main__:main"
+
+[tool.hatch.version]
+path = "sheetstack/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["sheetstack"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
