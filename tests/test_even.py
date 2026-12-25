@@ -1,7 +1,8 @@
 """Laying a surface flat: lengths and angles must come out as they are on the papyrus."""
 import numpy as np
 
-from sheetstack.even import even, lay_flat
+from sheetstack.even import even, set_out_again
+from sheetstack.surface import without_leaps
 
 
 def bent(rows, columns, radius=300.0):
@@ -47,3 +48,30 @@ def test_a_hole_does_not_tear_the_rest():
     out, inside = even(wild, mask)
     length = np.linalg.norm(np.diff(out, axis=1), axis=-1)[inside[:, 1:] & inside[:, :-1]]
     assert np.percentile(np.abs(length / 4 - 1), 99) < 0.08
+
+
+def test_a_leap_neither_grows_nor_eats_the_papyrus_beside_it():
+    r, c = np.meshgrid(np.arange(96) * 4.0, np.arange(160) * 4.0, indexing="ij")
+    second = c + 0.3 * r > 360  # from here on the surface runs on another sheet
+    for leap in (30, 60, 150):
+        points, mask = np.stack([500 + r, 700 + c, np.where(second, 900.0 + leap, 900.0)], -1), np.ones(r.shape, bool)
+        for _ in range(5):
+            points, mask = even(points, mask)
+        assert abs(mask.sum() / r.size - 1) < 0.03
+        clean = without_leaps(points, mask)
+        assert 0.9 < clean.sum() / r.size < 1
+        on = np.minimum(np.abs(points[..., 2] - 900), np.abs(points[..., 2] - 900 - leap))[clean]
+        assert np.percentile(on, 99) < 4  # what is left lies on one of the two sheets
+
+
+def test_a_flap_folded_over_the_sheet_is_left_out():
+    row, column = np.meshgrid(np.arange(30.0), np.arange(60.0), indexing="ij")
+    papyrus = np.ones(row.shape)
+    flat = column.copy()
+    flat[8:22, 28:40] = 27.3 - 0.8 * np.arange(12)  # these blocks came to lie on the ones before them
+    back, near = set_out_again(row + 0.13 * np.sin(column), flat, papyrus)
+    assert np.abs(np.diff(back, axis=0))[near[1:] & near[:-1]].max() < 2
+    assert np.abs(np.diff(back, axis=1))[near[:, 1:] & near[:, :-1]].max() < 2
+    assert near.sum() > 0.85 * row.size
+    back, near = set_out_again(row, column, papyrus)
+    assert np.abs(np.diff(back, axis=1) - [0, 1]).max() < 0.01 and near[1:-1, 1:-1].all()

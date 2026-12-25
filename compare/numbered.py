@@ -146,7 +146,7 @@ def table(found, keys, file=None) -> None:
     share = lambda v: f"{v[0] / v[1]:{width}.4f}" if v[1] else "-".rjust(width)
     print(" " * 14 + "".join(k.rjust(width) for k in keys))
     for name, c in found:
-        if any(v[1] for v in c.values()):
+        if any(c[k][1] for k in keys if k in c):
             print(f"{name:14}" + "".join(share(c.get(k, (0, 0))) for k in keys))
     whole = {k: sum(c[k] for _, c in found if k in c) for k in keys}
     print(f"{'all together':14}" + "".join(share(whole[k]) for k in keys))

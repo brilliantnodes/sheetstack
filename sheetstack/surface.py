@@ -150,5 +150,17 @@ def refine(points: np.ndarray, mask: np.ndarray, spacing: tuple[float, float], s
     return fine[inner], at_places(mask.astype(np.float32), rows, columns)[inner] > 0.99
 
 
+def without_leaps(points: np.ndarray, mask: np.ndarray, most: float = 2.0) -> np.ndarray:
+    """The mask without the places where the surface leaps from one sheet to another: neighbouring points are more than
+    `most` times as far apart there as they should be."""
+    mask = mask.copy()
+    down, along = (np.linalg.norm(np.diff(points, axis=k), axis=-1) <= most * STEP for k in (0, 1))
+    mask[1:] &= down
+    mask[:-1] &= down
+    mask[:, 1:] &= along
+    mask[:, :-1] &= along
+    return mask
+
+
 def eroded(mask: np.ndarray, n: int) -> np.ndarray:
     return binary_erosion(mask, iterations=n) if n else mask

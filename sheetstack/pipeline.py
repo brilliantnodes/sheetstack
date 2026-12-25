@@ -15,7 +15,7 @@ from .even import even
 from .opendata import Addresses
 from .stack import Columns, Stack, fit
 from .straighten import CELL, read_layers, slopes, straighten
-from .surface import STEP, at_places, cells, normals, quad_areas, read_tifxyz, refine, spread, write_tifxyz
+from .surface import STEP, at_places, cells, normals, quad_areas, read_tifxyz, refine, spread, without_leaps, write_tifxyz
 from .volume import Volume
 
 REACH = 40  # layers on either side of the straightened surface
@@ -104,10 +104,10 @@ def separate(maps: Maps, points: np.ndarray, mask: np.ndarray, count: int = 5, l
     normal = normals(points)
     columns = read_columns(maps, points, normal, mask)
     stack = fit(columns, count, log=log)
-    result = Result(points, normal, mask, columns, stack, chance(stack))
+    result = Result(points, normal, without_leaps(points, mask), columns, stack, chance(stack))
     if maps.scan is not None:
         h, w = columns.papyrus.shape
-        inside = mask[: h * CELL, : w * CELL]
+        inside = result.mask[: h * CELL, : w * CELL]
         result.flat = np.stack([seen_flat(maps.scan, maps.coarser(maps.scan), result.sheet(i), inside) for i in range(count)])
     result.parts = certain(points, columns.papyrus, stack, level, result.flat)
     return result

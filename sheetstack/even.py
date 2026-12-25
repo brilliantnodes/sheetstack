@@ -9,17 +9,27 @@ from __future__ import annotations
 
 import numpy as np
 from scipy.interpolate import LinearNDInterpolator
+from scipy.ndimage import binary_dilation
+from scipy.spatial import Delaunay
 
 from .follow import least_squares, pairs
 from .surface import STEP, at_places, cells, continue_over_holes, spread, unit
 
 BLOCK = 4  # grid points along each side of the blocks the flat places are worked out on
+TORN = 1.5  # a step this many times too long is no papyrus that leans, but a leap to another sheet
 
 
 def directions(points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The pair of upright directions in a surface that is nearest to the two directions of its grid -> [n, 3] each."""
-    u, v = unit(np.gradient(points, axis=0)).reshape(-1, 3), unit(np.gradient(points, axis=1)).reshape(-1, 3)
-    half, across = unit(u + v), unit(u - v)
+    """The pair of upright directions in a surface that is nearest to the two directions of its grid -> [n, 3] each. A leap
+    says nothing about the papyrus on either side of it, so there the direction comes from the other side alone."""
+    way = []
+    for axis in (0, 1):
+        step = np.diff(points, axis=axis)
+        step *= np.minimum(1, TORN / np.maximum(np.linalg.norm(step, axis=-1, keepdims=True), 1e-9)) ** 8
+        before, after = [[0, 0]] * 3, [[0, 0]] * 3
+        before[axis], after[axis] = [1, 0], [0, 1]
+        way.append(unit(np.pad(step, before) + np.pad(step, after)).reshape(-1, 3))
+    half, across = unit(way[0] + way[1]), unit(way[0] - way[1])
     return unit(half + across), unit(half - across)
 
 
@@ -36,11 +46,12 @@ def lay_flat_graph(points, first, second, a, b, trust, rounds: int = 5, cut: flo
     """The same for points in any order [n, 3], with their directions down and along, and steps from points a to points b.
     Every step should keep its length and its angles; the directions are turned until they agree with each other (as
     rigid as possible, Liu et al. 2008). Steps that cannot be kept, by more than `cut`, count less in a second pass.
-    Steps longer than `longest` are taken for no longer than that: a surface that is torn in crushed papyrus must not
-    grow without end."""
+    Steps longer than `longest` are taken for no longer than that, and a leap from one sheet to another gets the room of
+    one step at most: there is no papyrus in between."""
     step = points[b] - points[a]
-    step *= np.minimum(1, longest / np.maximum(np.linalg.norm(step, axis=-1, keepdims=True), 1e-9))
+    most = np.where(np.linalg.norm(step, axis=-1) > TORN, 1.0, longest)
     seen = [(step * first[k]).sum(-1) + 1j * (step * second[k]).sum(-1) for k in (a, b)]  # from both ends
+    seen = [z * np.minimum(1, most / np.maximum(np.abs(z), 1e-9)) for z in seen]
     n, weight, turn = len(points), trust, np.ones(len(points), complex)
     collect = lambda at, z: np.bincount(at, z.real, n) + 1j * np.bincount(at, z.imag, n)
     for again in range(2):
@@ -59,15 +70,32 @@ def lay_flat_graph(points, first, second, a, b, trust, rounds: int = 5, cut: flo
 def even(points: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The surface on an even grid -> points, mask. The new grid is as large as the papyrus laid flat."""
     papyrus = cells(mask.astype(np.float32), BLOCK)
-    row, column = lay_flat(cells(points, BLOCK) / (BLOCK * STEP), papyrus + 1e-3)
-    here = papyrus > 0.5
-    rows, columns = (np.arange(np.floor(a[here].min()) - 1, np.ceil(a[here].max()) + 2) for a in (row, column))
-    some = papyrus > 0
-    back = LinearNDInterpolator(np.stack([row[some], column[some]], -1), np.argwhere(some).astype(float))(*np.meshgrid(rows, columns, indexing="ij"))
-    back, _ = continue_over_holes(np.nan_to_num(back), np.isfinite(back).all(-1))
-    shape = len(rows) * BLOCK, len(columns) * BLOCK
+    back, near = set_out_again(*lay_flat(cells(points, BLOCK) / (BLOCK * STEP), papyrus + 1e-3), papyrus)
+    shape = back.shape[0] * BLOCK, back.shape[1] * BLOCK
     r, c = (spread(back[..., k], shape, BLOCK) * BLOCK + (BLOCK - 1) / 2 for k in (0, 1))
     margin = 32  # the surface goes on beyond its old edge as it did before it
     wide = np.pad(points, ((margin, margin), (margin, margin), (0, 0)), mode="reflect", reflect_type="odd")
     inside = (r > -0.5) & (r < mask.shape[0] - 0.5) & (c > -0.5) & (c < mask.shape[1] - 0.5)
+    inside &= spread(near.astype(float), shape, BLOCK) > 0.2
     return at_places(wide, r + margin, c + margin), inside & (at_places(mask.astype(np.float32), r, c) > 0.5)
+
+
+def set_out_again(row: np.ndarray, column: np.ndarray, papyrus: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """row, column: where every block belongs on the flat sheet -> where every block of the new grid was in the old one
+    [rows, columns, 2], and which of them have papyrus or lie on its edge.
+
+    Blocks that become neighbours were neighbours before. Where they were not, a flap lies folded over the sheet, or there
+    is a gap; such places are left out."""
+    here = papyrus > 0.5
+    rows, columns = (np.arange(np.floor(a[here].min()) - 1, np.ceil(a[here].max()) + 2) for a in (row, column))
+    grid = np.stack(np.meshgrid(rows, columns, indexing="ij"), -1)
+    some = np.argwhere(papyrus > 0)
+    triangles = Delaunay(np.stack([row[papyrus > 0], column[papyrus > 0]], -1))
+    back = LinearNDInterpolator(triangles, some.astype(float))(grid)
+    apart = np.ptp(some[triangles.simplices], axis=1).max(-1) > 2
+    which = triangles.find_simplex(grid)
+    folded = (which >= 0) & apart[which]
+    back[folded] = np.nan
+    found = np.isfinite(back).all(-1)
+    near = binary_dilation(found, iterations=2) & ~folded  # the edge of the papyrus is less than two blocks further out
+    return continue_over_holes(np.nan_to_num(back), found)[0], near
