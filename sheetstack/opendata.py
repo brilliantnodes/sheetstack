@@ -5,6 +5,7 @@
         representations/predictions/surfaces/{scan}-surface-{model}-surface-m7-L0-th0.2.zarr        where sheets are, yes or no
         representations/predictions/lasagna/{scan}-lasagna-{model}/{scroll}_cos.ome.zarr            phase of the winding
                                                                   /{scroll}_grad_mag.ome.zarr       windings per voxel
+                                                                  /{scroll}_nx.ome.zarr, .._ny..    direction across the sheets
 
 Scans with voxels of 2.4 micrometres were looked at four times coarser: their predictions are called L2 instead of L0, and
 the finest of the levels inside has voxels of 9.6 micrometres.
@@ -15,6 +16,8 @@ import re
 from dataclasses import dataclass
 
 import requests
+
+from .volume import asked
 
 BUCKET = "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/"
 PREDICTION = re.compile(r"(\d+)-surface-.*-surface-m7-L(\d)-th0\.2\.zarr")
@@ -30,11 +33,16 @@ class Addresses:
     finer: int = 1  # voxels of the full scan, which surfaces are drawn on, along one voxel of the prediction
 
 
+def _read(address: str, **options) -> str:
+    content = asked(requests, address, **options)
+    if content is None:
+        raise ValueError(f"nothing can be read at {address}")
+    return content.decode()
+
+
 def _inside(folder: str) -> list[str]:
     """Names of the folders and files in a folder of the bucket."""
-    r = requests.get(BUCKET, params={"list-type": 2, "delimiter": "/", "prefix": folder}, timeout=60)
-    r.raise_for_status()
-    names = re.findall(r"<(?:Prefix|Key)>([^<]+?)/?</", r.text)
+    names = re.findall(r"<(?:Prefix|Key)>([^<]+?)/?</", _read(BUCKET, params={"list-type": 2, "delimiter": "/", "prefix": folder}))
     return [name[len(folder) :] for name in names if len(name) > len(folder)]
 
 
@@ -66,12 +74,19 @@ def find(scroll: str, scan: str | None = None) -> Addresses:
     return out
 
 
-def middle_of(scroll: str, maps: Addresses) -> str:
-    """The newest public umbilicus file for the scan the maps belong to: its middle line, in voxels of the full scan."""
+def coarsest(maps: Addresses) -> tuple[str, tuple[str, str], float]:
+    """The coarsest copies of the density map and of the two direction maps, and how many voxels of the prediction lie
+    along one of theirs."""
+    if maps.density is None:
+        raise ValueError("no density map of this scan in the public data")
+    folder = maps.density.rsplit("/", 1)[0]
+    level = max(int(name) for name in _inside(folder[len(BUCKET) :] + "/") if name.isdigit())
+    return f"{folder}/{level}", tuple(f"{folder.replace('_grad_mag', a)}/{level}" for a in ("_nx", "_ny")), 2**level / maps.finer
+
+
+def middle_of(scroll: str, maps: Addresses) -> str | None:
+    """The newest public umbilicus file for the scan the maps belong to, if there is one: the middle line of the scroll, in
+    voxels of the full scan."""
     folder, scan = f"{scroll}/representations/umbilicus/", maps.scan.split("/volumes/")[1].split("-")[0]
     files = sorted(name for name in _inside(folder) if name.startswith(scan) and name.endswith(".json"))
-    if not files:
-        raise ValueError(f"{scroll}: no middle line (umbilicus) for scan {scan} in the public data; give one with --middle")
-    r = requests.get(BUCKET + folder + files[-1], timeout=60)
-    r.raise_for_status()
-    return r.text
+    return _read(BUCKET + folder + files[-1]) if files else None

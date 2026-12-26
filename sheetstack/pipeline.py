@@ -13,7 +13,7 @@ from . import __version__
 from .check import LEVEL, certain, chance
 from .even import even
 from .opendata import Addresses
-from .stack import Columns, Stack, fit
+from .stack import Columns, Fitter, Stack, are_alone, fit
 from .straighten import CELL, read_layers, slopes, straighten
 from .surface import STEP, at_places, cells, normals, quad_areas, read_tifxyz, refine, spread, without_leaps, write_tifxyz
 from .volume import Volume
@@ -90,6 +90,20 @@ def seen_flat(scan: Volume, coarser: int, points: np.ndarray, mask: np.ndarray) 
     return out
 
 
+def look_again(maps: Maps, points: np.ndarray, normal: np.ndarray, mask: np.ndarray, stack: Stack) -> None:
+    """A second look at every sheet, from the middle one outwards, now with the columns laid along it. So every sheet is seen
+    as well as the middle one, which the columns ran along before; it is still held to one sheet further than the last."""
+    alone = are_alone(stack.heights, stack.distance)
+    for number in sorted(stack.numbers, key=abs):
+        i, side = stack.numbers.index(number), int(np.sign(number))
+        height = gaussian_filter(stack.heights[i], 1.0, mode="nearest")
+        sheet = points + spread(height, mask.shape, CELL)[..., None] * normal
+        fitter = Fitter(read_columns(maps, sheet, normals(sheet), mask))
+        found = fitter.settled(np.zeros(fitter.shape), stack.heights[i - side] - height if side else None, side, held=True)
+        stack.score[i] = fitter.score(found)
+        stack.heights[i] = height + fitter.centred(found, alone[i])
+
+
 def separate(maps: Maps, points: np.ndarray, mask: np.ndarray, count: int = 5, level: float = LEVEL, log=None) -> Result:
     """points, mask: a surface with a point every 4 voxels (see `refine`); count: how many sheets; level: the least chance
     of being right for the parts that are called certain."""
@@ -112,6 +126,7 @@ def separate(maps: Maps, points: np.ndarray, mask: np.ndarray, count: int = 5, l
     room = int(np.clip(round((count / 2 + 1) * alone.distance), REACH, 3 * REACH))  # for all sheets, and one more on either side
     columns = read_columns(maps, points, normal, mask, room)
     stack = fit(columns, count, log=log)
+    look_again(maps, points, normal, mask, stack)
     result = Result(points, normal, without_leaps(points, mask), columns, stack, chance(stack))
     if maps.scan is not None:
         h, w = columns.papyrus.shape

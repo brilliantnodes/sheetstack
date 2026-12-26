@@ -40,7 +40,6 @@ class Columns:
 @dataclass
 class Stack:
     heights: np.ndarray  # [sheets, rows, columns]
-    seen: np.ndarray  # share of each cell where the prediction shows the sheet, 0 to 1
     numbers: list[int]  # number of each sheet, 0 = the one nearest to the straightened surface
     distance: float  # usual distance between neighbouring sheets, in voxels
     score: np.ndarray  # how sure a sheet can be followed, per cell: the higher the better (see check.py)
@@ -102,96 +101,118 @@ def _without(layers: np.ndarray, height: np.ndarray) -> np.ndarray:
     return np.where((z >= first) & (z <= last), np.uint8(0), layers)
 
 
-def _centred(layers: np.ndarray, heights: np.ndarray, far: float) -> np.ndarray:
-    """Shift the sheets to the depth at which the prediction shows them. Only thin bands count, with the neighbouring
-    sheets more than `far` layers away, and the shift is smooth (3 cells): to move every cell to the band next to it
-    would pull a sheet over to its neighbour where they are pressed together."""
-    between = np.abs(np.diff(heights, axis=0))
-    out = []
-    for i, height in enumerate(heights):
-        place = spread(height, layers.shape[1:], CELL)
-        first, last = _band(layers, place, 3, 5)
-        on = (first >= 0).astype(np.float64)
-        share = cells(on, CELL)
-        off = cells(on * ((first + last) / 2 - len(layers) // 2 - place), CELL) / np.maximum(share, 1e-6)
-        alone = (between[max(i - 1, 0) : i + 1] > far).all(0)
-        weight = np.where(share > 0.25, share, 0)
-        smooth = lambda a: gaussian_filter(a, 3.0, mode="nearest")
-        out.append(height + smooth(np.where(alone, off, 0) * weight) / (smooth(weight) + 1e-3))
-    return np.stack(out)
+def _centred(layers: np.ndarray, height: np.ndarray, alone: np.ndarray) -> np.ndarray:
+    """Shift a sheet to the depth at which the prediction shows it. Only thin bands count, where the neighbouring sheets
+    are not too near (alone), and the shift is smooth (3 cells): to move every cell to the band next to it would pull a
+    sheet over to its neighbour where they are pressed together."""
+    place = spread(height, layers.shape[1:], CELL)
+    first, last = _band(layers, place, 3, 5)
+    on = (first >= 0).astype(np.float64)
+    share = cells(on, CELL)
+    off = cells(on * ((first + last) / 2 - len(layers) // 2 - place), CELL) / np.maximum(share, 1e-6)
+    weight = np.where(share > 0.25, share, 0)
+    smooth = lambda a: gaussian_filter(a, 3.0, mode="nearest")
+    return height + smooth(np.where(alone, off, 0) * weight) / (smooth(weight) + 1e-3)
 
 
-def fit(columns: Columns, count: int = 5, stiff: float = 0.3, reach: int = 4, rounds: int = 2, hold: float = 0.01, count_on: float = 0.25, log=None) -> Stack:
-    """stiff: price of a step of one layer from cell to cell, off the followed course; reach: how many layers a sheet may
-    be off that course; rounds: how often every sheet is followed; hold: how strongly it is held to where it was found;
+class Fitter:
+    """Finds the course of sheets in the columns.
+
+    stiff: price of a step of one layer from cell to cell, off the followed course; reach: how many layers a sheet may be
+    off that course; rounds: how often every sheet is followed; hold: how strongly it is held to where it was found;
     count_on: price of doubts that it is exactly one sheet further (see Counter.doubt)."""
-    share = sheet_share(columns.layers)
-    h, w = share.shape[1:]
-    papyrus = columns.papyrus[:h, :w] > 0.5
-    sure = papyrus & (columns.clear[:h, :w] > 0.5)
-    sure = sure if sure.sum() > 100 else papyrus
-    weight = (0.1 + 0.9 * papyrus).astype(np.float32)
-    counter = Counter(columns.voxel_um, columns.density, sure)
-    phase = _stretched(columns.phase) if columns.phase is not None else None
-    shows = (lambda a: (a + phase) / 2) if phase is not None else (lambda a: a)
-    evidence = shows(share)
-    volumes = [share]
-    if columns.scan is not None:
-        volumes.append(gaussian_filter1d(_varying(columns.scan), 1, axis=0))
-    if columns.phase is not None:
-        volumes.append(_varying(columns.phase * 255))
 
-    def doubt(inner, height, side):
-        return count_on * np.minimum(counter.doubt(*((inner, height) if side > 0 else (height, inner))), 6) * weight
+    def __init__(self, columns: Columns, stiff: float = 0.3, reach: int = 4, rounds: int = 2, hold: float = 0.01, count_on: float = 0.25):
+        self.stiff, self.reach, self.rounds, self.hold, self.count_on = stiff, reach, rounds, hold, count_on
+        self.share = sheet_share(columns.layers)
+        h, w = self.shape = self.share.shape[1:]
+        self.layers = columns.layers[:, : h * CELL, : w * CELL]
+        papyrus = columns.papyrus[:h, :w] > 0.5
+        sure = papyrus & (columns.clear[:h, :w] > 0.5)
+        self.sure = sure if sure.sum() > 100 else papyrus
+        self.weight = (0.1 + 0.9 * papyrus).astype(np.float32)
+        self.counter = Counter(columns.voxel_um, columns.density, self.sure)
+        self.phase = _stretched(columns.phase) if columns.phase is not None else None
+        self.evidence = self.shows(self.share)
+        self.volumes = [self.share]
+        if columns.scan is not None:
+            self.volumes.append(gaussian_filter1d(_varying(columns.scan), 1, axis=0))
+        if columns.phase is not None:
+            self.volumes.append(_varying(columns.phase * 255))
 
-    def followed(height, hold):
-        down, along = steps(volumes, height)
-        down = down[0], down[1] * np.minimum(weight[1:], weight[:-1])
-        along = along[0], along[1] * np.minimum(weight[:, 1:], weight[:, :-1])
+    def shows(self, share):
+        return (share + self.phase) / 2 if self.phase is not None else share
+
+    def doubt(self, inner, height, side):
+        return self.count_on * np.minimum(self.counter.doubt(*((inner, height) if side > 0 else (height, inner))), 6) * self.weight
+
+    def followed(self, height, hold):
+        w = self.weight
+        down, along = steps(self.volumes, height)
+        down = down[0], down[1] * np.minimum(w[1:], w[:-1])
+        along = along[0], along[1] * np.minimum(w[:, 1:], w[:, :-1])
         if hold:
-            return height + put_together(down, along, hold * (0.2 + around(evidence, height, 0, 0)[0]) * weight)
+            return height + put_together(down, along, hold * (0.2 + around(self.evidence, height, 0, 0)[0]) * w)
         moved = put_together(down, along)
-        return height + moved - np.median(moved[sure])
+        return height + moved - np.median(moved[self.sure])
 
-    def settled(height, inner=None, side=0):
-        """Follow a sheet, then let it move a little, together with its surroundings, to where the maps show it."""
-        for _ in range(rounds):
-            course = followed(height, hold if side else 0.0)
+    def settled(self, height, inner=None, side=0, held=False):
+        """Follow a sheet, then let it move a little, together with its surroundings, to where the maps show it. inner: the
+        sheet before, which it lies one sheet further from, on this side; held: hold it to where it is now."""
+        reach = self.reach
+        for _ in range(self.rounds):
+            course = self.followed(height, self.hold if side or held else 0.0)
             off = np.arange(-reach, reach + 1)
-            cost = (1 - around(evidence, course, -reach, reach)) * weight + 0.01 * np.abs(off)[:, None, None]
+            cost = (1 - around(self.evidence, course, -reach, reach)) * self.weight + 0.01 * np.abs(off)[:, None, None]
             if side:
-                cost += np.stack([doubt(inner, course + s, side) for s in off])
-            height = gaussian_filter(course + cheapest(cost, stiff) - reach, 0.5, mode="nearest")
+                cost += np.stack([self.doubt(inner, course + s, side) for s in off])
+            height = gaussian_filter(course + cheapest(cost, self.stiff) - reach, 0.5, mode="nearest")
         return height
 
+    def score(self, height):
+        return _score(self.volumes, self.share, self.phase, height)
+
+    def centred(self, height, alone):
+        return _centred(self.layers, height, alone)
+
+
+def fit(columns: Columns, count: int = 5, log=None) -> Stack:
+    f = Fitter(columns)
+    counter, sure, weight = f.counter, f.sure, f.weight
+
     # the first sheet: the course of the whole stack, shifted to where most of it lies on sheets
-    first = followed(np.zeros((h, w)), 0.0)
+    first = f.followed(np.zeros(f.shape), 0.0)
     shifts = np.arange(-int(0.6 * counter.distance), int(0.6 * counter.distance) + 1)
-    first += shifts[int(np.argmax([around(evidence, first, s, s)[0][sure].mean() for s in shifts]))]
-    heights = {0: settled(first)}
+    first += shifts[int(np.argmax([around(f.evidence, first, s, s)[0][sure].mean() for s in shifts]))]
+    heights = {0: f.settled(first)}
 
     # then outwards, one on each side in turn
     low, high = max(4, int(0.4 * counter.distance)), int(round(2 * counter.distance))
     further = np.arange(low, high + 1)
-    layers = columns.layers[:, : h * CELL, : w * CELL]
     for j in range(1, count):
         side = 1 if j % 2 else -1
         k = side * ((j + 1) // 2)
         inner = heights[k - side]
-        free = shows(sheet_share(_without(layers, inner)))
+        free = f.shows(sheet_share(_without(f.layers, inner)))
         out = around(free, inner, low, high) if side > 0 else around(free, inner, -high, -low)[::-1]
-        cost = (1 - out) * weight + np.stack([doubt(inner, inner + side * s, side) for s in further])
-        gap = cheapest(cost, stiff / 2) + low
-        heights[k] = settled(inner + side * gaussian_filter(gap.astype(np.float64), 0.7, mode="nearest"), inner, side)
+        cost = (1 - out) * weight + np.stack([f.doubt(inner, inner + side * s, side) for s in further])
+        gap = cheapest(cost, f.stiff / 2) + low
+        heights[k] = f.settled(inner + side * gaussian_filter(gap.astype(np.float64), 0.7, mode="nearest"), inner, side)
         if log:
             log(f"sheet {k:+d} found")
 
     numbers = sorted(heights)
     heights = np.stack([heights[k] for k in numbers])
-    score = np.stack([_score(volumes, share, phase, a) for a in heights])
-    heights = _centred(layers, heights, 0.85 * counter.distance)
-    seen = np.stack([around(share, a, 0, 0)[0] for a in heights])
-    return Stack(heights, seen, numbers, counter.distance, score)
+    score = np.stack([f.score(a) for a in heights])
+    heights = np.stack([f.centred(a, alone) for a, alone in zip(heights, are_alone(heights, counter.distance))])
+    return Stack(heights, numbers, counter.distance, score)
+
+
+def are_alone(heights: np.ndarray, distance: float) -> np.ndarray:
+    """Where a sheet is not pressed against one of its neighbours [sheets, rows, columns]."""
+    far = np.abs(np.diff(heights, axis=0)) > 0.85 * distance
+    whole = np.ones((1, *far.shape[1:]), bool)
+    return np.concatenate([whole, far]) & np.concatenate([far, whole])
 
 
 def _score(volumes, share, phase, height) -> np.ndarray:
