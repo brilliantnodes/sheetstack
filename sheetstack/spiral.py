@@ -1,17 +1,19 @@
-"""Input for the spiral fit: certain parts as surface patches, and notes that say how many windings lie between them.
+"""Input for the spiral fit: certain parts as surface patches, notes that say how many windings lie between them, and what
+the fit has to be told about the scroll as a whole.
 
 The spiral fit of the Vesuvius Challenge (https://github.com/ScrollPrize/villa/tree/main/spiral-fitting) unrolls a whole
 scroll at once. Two of the things it feeds on are slow to make by hand: small surfaces that stay on one winding, and
-points of which one knows how many windings they are apart. A stack holds both. Every connected certain part becomes a
-patch, and every few millimetres the certain sheets above each other are noted down. The fit must also be told which way
-the scroll winds outwards. A stack that has gone once round it shows that: there the end of a sheet lies on the beginning
-of the next one, further out or further in.
+points of which one knows how many windings they are apart. A stack holds both. Its certain parts become patches, and
+every few millimetres the certain sheets above each other are noted down. The fit must also be told which way the scroll
+winds outwards. A stack that has gone once round it shows that: there the end of a sheet lies on the beginning of the next
+one, further out or further in.
 
     sheetstack-spiral sheets/PHerc0800 spiral/PHerc0800
 
-writes `patches`, a folder of tifxyz surfaces, `relative_windings.json`, a VC3D point collection for every place, and
-`scroll.json` for the input manifest of the fit. All count in voxels of the surface prediction, as the organisers' own
-input for Scroll 1 does: 9.6 micrometres where the scan has 2.4.
+writes `patches`, a folder of tifxyz surfaces, and `relative_windings.json`, a VC3D point collection for every place. Both
+count in voxels of the surface prediction, as the organisers' own input for Scroll 1 does: 9.6 micrometres where the scan
+has 2.4. With public maps it goes on to number all windings of the scroll and writes the rest of what a fit needs: the
+middle line, the outermost winding, the input manifest and the commands (see manifest.py).
 """
 from __future__ import annotations
 
@@ -21,13 +23,30 @@ import os
 from itertools import groupby
 
 import numpy as np
-from scipy.ndimage import binary_erosion
+from scipy.ndimage import binary_dilation, binary_erosion, find_objects, label
 
+from . import manifest
 from .join import SHARED, Sheet, read, relations
+from .opendata import Addresses
 from .surface import write_tifxyz
 
 EDGE = 2  # grid points: the fit cuts off the outermost one of a patch, so notes keep this far away from the edge
 CLEAR = 2, 0.75  # so many stacks, and this share of all that say something, must agree on the way a scroll winds
+
+
+def pieces(sheet: Sheet) -> list[tuple[tuple[slice, slice], np.ndarray]]:
+    """The certain parts of a sheet as patches, the largest first: window of the grid, and what belongs to the patch in it. The
+    fit cuts off the outermost grid points of every patch and then uses its largest connected piece only. So a part that
+    would fall into several pieces is taken apart here, and none of them is lost."""
+    core = binary_erosion(sheet.parts > 0)
+    cells = np.zeros(core.shape, bool)
+    cells[:-1, :-1] = core[:-1, :-1] & core[1:, :-1] & core[:-1, 1:] & core[1:, 1:]
+    number, corners = label(cells, np.ones((3, 3)))[0], np.array([[0, 0, 0], [0, 1, 1], [0, 1, 1]], bool)
+    found = []
+    for k, (r, c) in enumerate(find_objects(number), 1):
+        window = slice(r.start - 1, r.stop + 2), slice(c.start - 1, c.stop + 2)
+        found.append((window, binary_dilation(binary_dilation(number[window] == k, corners))))
+    return sorted(found, key=lambda f: -f[1].sum())
 
 
 def turning(sheets: list[Sheet]) -> float:
@@ -97,10 +116,11 @@ def collection(name: str, points: list[tuple[float, np.ndarray]], first: int) ->
 def main():
     p = argparse.ArgumentParser(prog="sheetstack-spiral", description="Write the certain parts of stacks as input for the spiral fit of the Vesuvius Challenge, and tell which way the scroll winds.")
     p.add_argument("sheets", help="folder with the stacks of one scroll, as sheetstack wrote them")
-    p.add_argument("out", help="folder for the patches, relative_windings.json and scroll.json")
+    p.add_argument("out", help="folder for all that the fit is given")
     p.add_argument("--only", nargs="*", help="names of surfaces (default: all)")
     p.add_argument("--least", type=float, default=0.1, help="size a patch must have, in cm2 (default 0.1)")
     p.add_argument("--every", type=float, default=3.0, help="distance between two notes, in mm (default 3)")
+    p.add_argument("--patches-only", action="store_true", help="leave out what says something about the scroll as a whole, such as the middle line and the outermost winding")
     p.add_argument("--outside", choices=("p", "m"), help="the side of the stacks that faces the outside of the scroll (default: the one with the longer sheets)")
     a = p.parse_args()
     collections, patches, area, points, ways = {}, 0, 0.0, 1, []
@@ -110,17 +130,15 @@ def main():
     for surface, sheets in groupby(every_sheet, lambda s: s.surface):
         sheets = list(sheets)
         with open(os.path.join(a.sheets, f"{surface}.json")) as f:
-            um = json.load(f)["voxel_um"]
+            report = json.load(f)
+        um = report["voxel_um"]
         spacing = sheets[0].spacing
         outward = {"p": np.pi, "m": -np.pi, None: turning(sheets)}[a.outside]
         for s in sheets:
             name = f"{surface}_{'pm'[s.number < 0] if s.number else ''}{abs(s.number)}"
-            numbers, sizes = np.unique(s.parts[s.parts > 0], return_counts=True)
-            order = np.argsort(-sizes)
-            for k, (part, size) in enumerate(zip(numbers[order], sizes[order]), 1):
-                if size * np.prod(spacing) * (um * 1e-4) ** 2 >= a.least:
-                    r, c = (slice(i.min(), i.max() + 1) for i in np.nonzero(s.parts == part))
-                    meta = write_tifxyz(os.path.join(a.out, "patches", f"{name}_{k}"), s.points[r, c], (s.parts == part)[r, c], spacing, um)
+            for k, (window, piece) in enumerate(pieces(s), 1):
+                if piece.sum() * np.prod(spacing) * (um * 1e-4) ** 2 >= a.least:
+                    meta = write_tifxyz(os.path.join(a.out, "patches", f"{name}_{k}"), s.points[window], piece, spacing, um)
                     patches, area = patches + 1, area + meta["area_cm2"]
         if abs(outward) < 1:
             print(f"{surface}: goes round the scroll by {np.degrees(outward):.0f} degrees only, which does not tell its outside; no notes without --outside", flush=True)
@@ -133,14 +151,15 @@ def main():
     with open(os.path.join(a.out, "relative_windings.json"), "w") as f:
         json.dump({"vc_pointcollections_json_version": "1", "collections": collections}, f, indent=1)
     print(f"{patches} patches with {area:.1f} cm2, {len(collections)} notes on {points - 1} points in {a.out}")
-    for sense, says, others in (("CW", ways.count(1), ways.count(-1)), ("ACW", ways.count(-1), ways.count(1))):
+    sense = None
+    for name, says, others in (("CW", ways.count(1), ways.count(-1)), ("ACW", ways.count(-1), ways.count(1))):
         if says >= max(CLEAR[0], CLEAR[1] * (says + others)):
-            with open(os.path.join(a.out, "scroll.json"), "w") as f:
-                json.dump({"voxel_size_um": um, "spiral_outward_sense": sense}, f, indent=1)
+            sense = name
             print(f"the scroll winds outwards {sense}: so say {says} of the {says + others} stacks in which one certain part goes all the way round")
-            break
-    else:
+    if not sense:
         print(f"which way the scroll winds outwards is not clear: {ways.count(1)} stacks say CW, {ways.count(-1)} ACW")
+    if not a.patches_only:
+        manifest.write(a.out, Addresses(**report["maps"], voxel_um=report["voxel_um"], finer=report["finer"]), sense)
 
 
 if __name__ == "__main__":

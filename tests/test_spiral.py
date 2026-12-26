@@ -5,6 +5,7 @@ import sys
 import numpy as np
 import pytest
 from made_up import VOXEL_UM, number, rough_surface
+from scipy.ndimage import binary_erosion, label
 
 from sheetstack import spiral
 from sheetstack.join import Sheet
@@ -25,6 +26,21 @@ def test_the_longer_sheet_is_the_outer_one():
     assert np.degrees(spiral.turning([around(r, 330) for r in (300, 311, 323)])) == pytest.approx(330, rel=0.05)
     assert np.degrees(spiral.turning([around(r, 200) for r in (323, 311, 300)])) == pytest.approx(-200, rel=0.05)
     assert abs(spiral.turning([around(r, 20) for r in (300, 311)])) < 1
+
+
+def test_the_fit_can_use_all_of_every_patch():
+    parts = np.zeros((30, 90), int)
+    parts[3:27, 5:40], parts[14:16, 40:46], parts[10:20, 46:80], parts[2, 60:70], parts[25:29, 60:62] = 1, 1, 1, 2, 3
+    found = spiral.pieces(around(300, 330, parts))  # two blocks with a narrow bridge, and two scraps with nothing inside
+    whole = np.zeros((len(found), *parts.shape), bool)
+    for patch, (window, piece) in zip(whole, found):
+        patch[window] = piece
+    assert [p.sum() for p in whole] == [24 * 35 - 4 + 2, 10 * 34 - 4 + 2]  # without its corners, and with the end of the bridge
+    assert (parts[whole.any(0)] == 1).all()
+    for patch in whole:  # what the fit does
+        core = binary_erosion(patch)
+        cells = core[:-1, :-1] & core[1:, :-1] & core[:-1, 1:] & core[1:, 1:]
+        assert label(cells, np.ones((3, 3)))[1] == 1 and core.sum() >= 0.75 * patch.sum()
 
 
 def test_a_note_ends_at_a_sheet_that_is_not_certain():
@@ -69,7 +85,8 @@ def test_patches_and_notes_of_a_stack(scroll, tmp_path, monkeypatch, capsys):
     assert "no notes without --outside" in capsys.readouterr().out
     monkeypatch.setattr(sys, "argv", [*call, "--outside", "m"])
     spiral.main()
-    assert "is not clear" in capsys.readouterr().out and not (tmp_path / "out" / "scroll.json").exists()
+    said = capsys.readouterr().out
+    assert "is not clear" in said and "need the public maps" in said and not (tmp_path / "out" / "inputs.json").exists()
 
     patches = [read_tifxyz(str(f)) for f in sorted((tmp_path / "out" / "patches").iterdir())]
     on = [np.round(number(p[m])).astype(int) for p, m, _ in patches]

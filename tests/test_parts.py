@@ -180,7 +180,7 @@ def test_maps_are_found_in_the_public_bucket(monkeypatch):
         f"PHerc0814/representations/predictions/lasagna/{wave.format('20260309142202', '-L2')}/": ["PHerc0814-las_cos.ome.zarr", "PHerc0814-las_grad_mag.ome.zarr"],
         "PHerc0814/volumes/": ["20250804134230-9.362um-1.2m-113keV-masked.zarr", "20260309142202-2.399um-0.2m-78keV-masked.zarr"],
     }
-    monkeypatch.setattr(opendata, "_inside", lambda folder: bucket.get(folder, []))
+    monkeypatch.setattr(opendata, "inside", lambda folder: bucket.get(folder, []))
     a = opendata.find("PHerc0800")
     assert a.voxel_um == 8.64 and a.finer == 1 and a.prediction.endswith("surface-m7-L0-th0.2.zarr/0") and a.scan.endswith("116keV-masked.zarr/2")
     assert a.phase.endswith("_cos.ome.zarr/2") and a.density.endswith("_grad_mag.ome.zarr/2")

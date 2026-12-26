@@ -1,0 +1,79 @@
+"""What the spiral fit is told about a scroll as a whole, on the made-up scroll of test_start.py."""
+import json
+import os
+import re
+import subprocess
+
+import numpy as np
+import pytest
+from made_up import places, write_zarr
+from test_start import COARSER, VOXEL_UM, exact, maps, middle, number  # noqa: F401
+
+from sheetstack import manifest, opendata
+from sheetstack.surface import read_tifxyz
+
+SCAN = "20250101000000"
+
+
+def gone(p, angle, half):
+    """The places that lie in this direction from the middle, seen across the scroll."""
+    y, x = np.moveaxis((p - middle(p[..., 0]))[..., 1:], -1, 0)
+    return np.cos(np.arctan2(y, x) - angle) > np.cos(half)
+
+
+@pytest.fixture
+def bucket(maps, tmp_path, monkeypatch):  # noqa: F811
+    """The maps as they lie in the public data, and a scan that is 0 around the scroll, where the maps still go on. On one side
+    of the scroll two windings are gone, on another one eight."""
+    volume = f"PHerc0001/volumes/{SCAN}-{VOXEL_UM:.3f}um-1.0m-100keV-masked.zarr"
+    lasagna = f"PHerc0001/representations/predictions/lasagna/{SCAN}-lasagna-1"
+    here = places((40, 100, 100), COARSER)
+    scan = np.where(number(here) < np.select([gone(here, 1.0, 1.2), gone(here, -2.0, 0.6)], [18.8, 13], 20.7), 90, 0).astype(np.uint8)
+    write_zarr(str(tmp_path / volume / "3"), scan, 32)
+    write_zarr(str(tmp_path / volume / "4"), scan[::2, ::2, ::2], 32)  # its voxels are larger than the cells
+    for name, folder in zip(("grad_mag", "nx", "ny"), maps):
+        os.makedirs(tmp_path / lasagna / f"las_{name}.ome.zarr")
+        os.symlink(folder, tmp_path / lasagna / f"las_{name}.ome.zarr" / "3")
+    (tmp_path / lasagna / "PHerc0001.lasagna.json").write_text(json.dumps({"groups": {"nx": {"zarr": "las_nx.ome.zarr/3"}}}))
+    monkeypatch.setattr(opendata, "read", lambda address: open(address).read())
+    monkeypatch.setattr(opendata, "inside", lambda folder: sorted(os.listdir(tmp_path / folder)) if (tmp_path / folder).is_dir() else [])
+    for module in (opendata, manifest):
+        monkeypatch.setattr(module, "BUCKET", f"{tmp_path}/")
+    monkeypatch.setattr(manifest, "read", opendata.read)
+    monkeypatch.setattr(manifest, "inside", opendata.inside)
+    return opendata.Addresses("", VOXEL_UM, f"{tmp_path}/{volume}/2", density=f"{tmp_path}/{lasagna}/las_grad_mag.ome.zarr/3", finer=4)  # as if the surfaces had been drawn on a finer grid than the scan's
+
+
+@pytest.mark.parametrize("flags, seen, sense", [((True, False), "CW", "ACW"), ((None, False), "CW", "CW"), ((None, None), None, None)])
+def test_all_a_fit_is_told_about_a_scroll(bucket, tmp_path, monkeypatch, capsys, flags, seen, sense):
+    known = {"pixel_size_um": VOXEL_UM, "shape": [320, 800, 800], "z_direction_is_top_to_bottom": flags[0], "left_handed_coordinates": flags[1]}
+    monkeypatch.setattr(manifest, "facts", lambda scroll, scan: known if (scroll, scan) == ("PHerc0001", SCAN) else None)
+    out = tmp_path / "out"
+    whole = manifest.write(str(out), bucket, seen)
+    said = capsys.readouterr().out
+    assert ("see who is right" in said) == (sense == "ACW") and ("fit.sh begins a fit" in said) == (sense is not None)
+
+    line = np.array([[q[k] for k in "zyx"] for q in json.loads((out / "umbilicus.json").read_text())["control_points"]])
+    assert len(line) >= 3 and np.linalg.norm(line - middle(line[:, 0]), axis=1).max() < 2 * COARSER
+    points, mask, spacing = whole.shell, whole.there, read_tifxyz(str(out / "outer_shell"))[2]
+    n = number(points[mask])
+    assert whole.count in (19, 20) and spacing == (20, 20) and np.abs(n - np.median(n)).max() < 2 and np.abs(np.median(n) - whole.count) < 1
+    carried = mask & gone(points, 1.0, 1.0)
+    assert carried.sum() > 0.9 * gone(points, 1.0, 1.0).sum() and np.median(number(points[carried])) > 19.3
+    assert mask.mean() > 0.8 and not mask[gone(points, -2.0, 0.4)].any()
+    far = np.linalg.norm((points - middle(points[..., 0]))[mask][:, 1:], axis=1)
+    assert whole.pitch == pytest.approx(np.median(far) / whole.count, rel=0.05) and far.max() - 3 * COARSER < whole.reach < 1.2 * far.max()
+
+    inputs = json.loads((out / "inputs.json").read_text())
+    assert inputs["volume_uuid"] == SCAN and inputs["scroll"].get("spiral_outward_sense") == sense
+    assert inputs["scroll"]["num_windings"] == whole.count and None not in inputs["scroll"].values()
+    assert json.loads((out / inputs["lasagna"]["manifest"]).read_text())["groups"]
+    script = (out / "fit.sh").read_text()
+    assert '"model_flow_bounds_radius": ' in script and "las_$map.ome.zarr/3" in script and "--scale-factor 1 " in script
+    assert float(re.search(r'"dense_grad_mag_factor": ([\d.]+)', script)[1]) == pytest.approx(0.25 / 1.08, rel=0.02)  # what this map counts for a winding
+    assert subprocess.run(["sh", "-n", str(out / "fit.sh")]).returncode == 0
+
+
+def test_own_maps_are_left_alone(tmp_path, capsys):
+    assert manifest.write(str(tmp_path), opendata.Addresses("prediction", 9.6, density="density"), "CW") is None
+    assert "need the public maps" in capsys.readouterr().out and not list(tmp_path.iterdir())

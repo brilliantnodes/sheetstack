@@ -37,7 +37,10 @@ from scipy.sparse.csgraph import breadth_first_order, connected_components
 from scipy.spatial import cKDTree
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from sheetstack.surface import read_tifxyz, unit
+from sheetstack.counting import sheets_per_voxel
+from sheetstack.opendata import coarsest, find
+from sheetstack.surface import normals, read_tifxyz, unit
+from sheetstack.volume import Volume
 
 FOLDER = "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHercParis4/representations/spiral/20260411134726-spiral-dataset-20261019084150/"
 UM = 9.6
@@ -258,6 +261,31 @@ def winding_model(data: str, checked: Checked, count: int, seed: int = 0):
     return np.concatenate(points).astype(float), np.concatenate(numbers), np.concatenate(ray)
 
 
+def density_map(points: np.ndarray, numbers: np.ndarray, ray: np.ndarray, bands: int = 4, tall: int = 256, looks: int = 40) -> dict:
+    """How many windings does the public density map show for every one of the winding model? Asked along the rays, at a few
+    heights: of the map as it is, and as sheetstack reads it (see counting.py)."""
+    first = np.flatnonzero(np.r_[True, np.diff(ray) > 0])
+    last = np.r_[first[1:], len(ray)] - 1
+    a, b, count = points[first], points[last], np.abs(numbers[last] - numbers[first])
+    low, high = np.minimum(a[:, 0], b[:, 0]), np.maximum(a[:, 0], b[:, 0])
+    band = (high.max() - low.min()) / bands
+    use = (count >= 5) & ((low - low.min()) % band < tall) & (high - low < tall)
+    a, way, count = a[use], (b - a)[use], count[use]
+    long = np.linalg.norm(way, axis=1)
+    density, across, coarser = coarsest(find("PHercParis4"))
+    q = (a[:, None] + way[:, None] * ((np.arange(looks) + 0.5) / looks)[:, None] + 0.5) / coarser - 0.5
+    shown, x, y = (Volume(v).smooth_layers(q.reshape(-1, 3), np.zeros((q.size // 3, 3)), 0)[0].reshape(q.shape[:2]).astype(float) for v in (density, *across))
+    x, y = (x - 128) / 127, (y - 128) / 127
+    lean = np.abs((np.sqrt(np.maximum(1 - x * x - y * y, 0)) * way[:, :1] + y * way[:, 1:2] + x * way[:, 2:]) / long[:, None])
+    found, whole = {}, (shown > 0).all(1)  # a ray must not leave the map
+    print(f"\nthe density map along {whole.sum()} rays of the winding model, {count[whole].sum():.0f} windings:")
+    for name, per_voxel in (("as it is", shown / 1000), ("as sheetstack reads it", sheets_per_voxel(shown / 1000, UM))):
+        crossed = ((per_voxel * lean).mean(1) * long)[whole]
+        found[name] = round(crossed.sum() / count[whole].sum(), 3)
+        print(f"{name}: {found[name]:.2f} windings for one")
+    return found
+
+
 def traces(checked: Checked, count: int, seed: int = 0) -> list[np.ndarray]:
     """So many of the organisers' automatic fibre traces, drawn at random; those within the height of the checked surface.
     Their file has 11 GB and is an SQLite database: only the pages that are needed are read, over the web."""
@@ -328,6 +356,29 @@ def along_traces(checked: Checked, table: Table, found: list[np.ndarray]):
             table.add("fibre traces", f"{mm} mm", (winding[a] == winding[b])[use])
 
 
+def whole_scroll(data: str, folder: str) -> dict:
+    """The middle line, the outermost winding and the number of windings that sheetstack-spiral wrote, next to those in the
+    organisers' input. Distances in mm: at the median place, and what nine places of ten stay below."""
+    line = lambda file, finer: (lambda q: q[np.argsort(q[:, 0])])((np.array([[p[k] for k in "zyx"] for p in json.load(open(file))["control_points"]], float) + 0.5) / finer - 0.5)
+    ours, theirs = line(os.path.join(folder, "umbilicus.json"), 4), line(fetched(data, "umbilicus.json"), 1)
+    both = ours[(ours[:, 0] > theirs[0, 0]) & (ours[:, 0] < theirs[-1, 0])]
+    off = np.hypot(*(np.interp(both[:, 0], theirs[:, 0], theirs[:, k]) - both[:, k] for k in (1, 2)))
+    for name in ("x.tif", "y.tif", "z.tif", "meta.json"):
+        fetched(data, f"outer_shell/{name}")
+    (shell, there, step), (theirs, whole, _) = (read_tifxyz(os.path.join(f, "outer_shell")) for f in (folder, data))
+    normal, theirs, shell = normals(theirs)[whole], theirs[whole], shell[there]
+    far, k = cKDTree(theirs).query(shell, workers=-1)
+    above = np.abs(((shell - theirs[k]) * normal[k]).sum(-1))
+    both = far**2 - above**2 < max(step) ** 2  # elsewhere theirs is not there any more
+    found = {name: (np.percentile(q, [50, 90]) * UM / 1000).round(2).tolist() for name, q in (("middle line", off), ("outermost winding", above[both]))}
+    with open(os.path.join(folder, "inputs.json")) as f:
+        found["windings"] = json.load(f)["scroll"]["num_windings"]
+    print("\nthe middle line lies {:.2f} mm from the organisers', at nine heights of ten less than {:.2f} mm".format(*found["middle line"]))
+    print("the outermost winding lies {:.2f} mm from the organisers', at nine places of ten less than {:.2f} mm,".format(*found["outermost winding"]), f"where both are there ({both.mean():.0%} of ours)")
+    print(f"windings: {found['windings']}, the organisers say 130")
+    return found
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("data", help="folder for the organisers' files")
@@ -335,7 +386,7 @@ def main():
     p.add_argument("--band", default="0000_top_band", help="which checked surface (default 0000_top_band)")
     p.add_argument("--rays", type=int, default=50000, help="how many rays of the winding model (default 50000)")
     p.add_argument("--traces", type=int, default=20000, help="how many fibre traces (default 20000)")
-    p.add_argument("--json", help="write the counts behind the tables to this file")
+    p.add_argument("--json", help="write the counts behind the tables, and the distances, to this file")
     a = p.parse_args()
     kinds = dict(f.split("=", 1) for f in a.folders)
     checked, table, sure = Checked(a.data, a.band), Table(), np.zeros((0, 3))
@@ -350,6 +401,7 @@ def main():
     numbered(checked, count, "notes made by hand", *notes(fetched(a.data, "relative_windings.json")))
     if a.rays:
         crossings = winding_model(a.data, checked, a.rays)
+        density = density_map(*crossings)
         numbered(checked, count, "winding model", *crossings)
         if len(sure):
             there = np.isfinite(cKDTree(sure).query(crossings[0], distance_upper_bound=NEAR, workers=-1)[0])
@@ -357,9 +409,12 @@ def main():
     if "spiral" in kinds:
         numbered(checked, count, "notes of sheetstack", *notes(os.path.join(kinds["spiral"], "relative_windings.json")))
     count.show(["1 apart", "2 apart", "3 apart", "4 apart", "all of them"], "two places so many turns apart")
+    found = [{row: {k: v.tolist() for k, v in cells.items()} for row, cells in t.rows.items()} for t in (table, count)]
+    if "spiral" in kinds and os.path.exists(os.path.join(kinds["spiral"], "outer_shell")):
+        found.append(whole_scroll(a.data, kinds["spiral"]) | {"density map": density if a.rays else None})
     if a.json:
         with open(a.json, "w") as f:
-            json.dump([{row: {k: v.tolist() for k, v in cells.items()} for row, cells in t.rows.items()} for t in (table, count)], f, indent=1)
+            json.dump(found, f, indent=1)
 
 
 if __name__ == "__main__":

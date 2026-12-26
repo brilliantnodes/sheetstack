@@ -70,6 +70,15 @@ def grey(a: np.ndarray, low=1, high=99.7) -> np.ndarray:
     return np.clip((a - p) / max(q - p, 1) * 255, 0, 255).astype(np.uint8)
 
 
+def draw(image: Image.Image, line: list, place, colours: list):
+    """Draw what `cut` found, thick where it is certain, without a stroke where the surface is torn. place: column, row,
+    y, x, certain -> pixel."""
+    pen, q = ImageDraw.Draw(image), [place(*p) for p in line]
+    for p0, p1, (_, r0, *_, sure), (_, r1, *_), k in zip(q, q[1:], line, line[1:], colours):
+        if max(abs(p0[0] - p1[0]), abs(p0[1] - p1[1]), abs(r0 - r1)) < 25:
+            pen.line([p0, p1], fill=k, width=3 if sure else 1)
+
+
 def flat(scan, points, mask, certain, zoom) -> Image.Image:
     n, out = normals(points, 20 * zoom), np.zeros(mask.shape)
     for k in range(0, len(mask), 64):
@@ -115,7 +124,6 @@ def main():
     trees = [cKDTree(q[m]) for q, m, _ in fine]
     on = lambda q: (lambda d: np.where(d.min(0) < ON, d.argmin(0), -1))(np.stack([t.query(q)[0] for t in trees]))
     number = on(np.array([(z, y, x) for _, _, y, x, _ in lines[0]]))
-    thick = lambda line: [3 if sure else 1 for *_, sure in line]
     colour = [WHITE if k < 0 else COLOURS[k] for k in number]
 
     scan = Volume(re.sub(r"\d+$", lambda m: str(int(m[0]) - 2), maps.scan))  # the copy with voxels as large as those of the prediction
@@ -125,22 +133,15 @@ def main():
     q = np.stack([np.full(grid[0].size, float(z)), y0 + grid[0].ravel(), x0 + grid[1].ravel()], -1)
     plane = Image.fromarray(grey(scan.smooth_layers(q, np.tile([1.0, 0, 0], (len(q), 1)), 0)[0].reshape(grid[0].shape) + 1.0)).convert("RGB")
 
-    def draw(image, places, colours, widths):
-        pen = ImageDraw.Draw(image)
-        for p0, p1, k, w in zip(places[:-1], places[1:], colours, widths):
-            if max(abs(p0[0] - p1[0]), abs(p0[1] - p1[1])) < 25:
-                pen.line([p0, p1], fill=k, width=w)
-
     scale = height / a.across
-    across = lambda line: [((x - x0) * scale, (y - y0) * scale) for _, _, y, x, _ in line]
-    along = lambda line: [(c, r) for c, r, *_ in line]
+    across, along = (lambda c, r, y, x, sure: ((x - x0) * scale, (y - y0) * scale)), (lambda c, r, *_: (c, r))
     upper, lower = plane.copy(), plane.copy()
-    draw(upper, across(lines[0]), colour, thick(lines[0]))
+    draw(upper, lines[0], across, colour)
     for line, k in zip(others, COLOURS):
-        draw(lower, across(line), [k] * len(line), thick(line))
+        draw(lower, line, across, [k] * len(line))
     right = [flat(scan, *v, a.zoom) for v in views]
-    draw(right[0], along(lines[0]), colour, thick(lines[0]))
-    draw(right[1], along(lines[1]), [COLOURS[2]] * len(lines[1]), thick(lines[1]))
+    draw(right[0], lines[0], along, colour)
+    draw(right[1], lines[1], along, [COLOURS[2]] * len(lines[1]))
 
     gap, head = 8, 30
     out = Image.new("RGB", (plane.width + gap + right[0].width, 2 * (height + head) + gap), "white")

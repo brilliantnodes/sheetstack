@@ -20,6 +20,7 @@ import numpy as np
 from scipy.ndimage import gaussian_filter, gaussian_filter1d, label
 from scipy.spatial import cKDTree
 
+from .opendata import Addresses, coarsest, find, middle_of
 from .surface import write_tifxyz
 from .volume import Volume
 from .windings import Windings, lowest, number_windings, read_slopes
@@ -162,6 +163,15 @@ class Window:
         return np.concatenate([height, places], -1), (known[low] & known[low + 1])[:, column]
 
 
+def number_scroll(scroll: str, maps: Addresses, text: str | None = None) -> Windings:
+    """All windings of a scroll in the public data, numbered. text: an umbilicus file; without one the newest public one is
+    taken, and if there is none, the middle is looked for."""
+    density, across, coarser = coarsest(maps)
+    text = text or middle_of(scroll, maps)
+    slopes = read_slopes(Volume(density), [Volume(v) for v in across], coarser, maps.voxel_um)
+    return number_windings(*slopes, middle_line(text, maps.finer) if text else None, log=print)
+
+
 def main():
     p = argparse.ArgumentParser(prog="sheetstack-start", description="Rough surfaces from the density and direction maps of a scroll, for places where there are none.")
     p.add_argument("out", help="folder for the surfaces")
@@ -178,25 +188,24 @@ def main():
     p.add_argument("--turn", type=float, nargs="*", help="counted from the middle outwards (default: every third, so that the stacks of five sheets overlap)")
     p.add_argument("--overlap", type=float, default=200, help="so many voxels of the prediction a surface goes on after a full turn, so that pages close without a gap (default 200)")
     a = p.parse_args()
-    from .opendata import Addresses, coarsest, find, middle_of
-
+    text = None
     try:
         if bool(a.scroll) == bool(a.density):
             raise ValueError("give either --scroll or --density")
         if a.density and not (a.across and a.voxel_um):
             raise ValueError("--density needs --across and --voxel-um")
-        maps = find(a.scroll, a.scan) if a.scroll else Addresses("", a.voxel_um)
-        density, across, coarser = coarsest(maps) if a.scroll else (a.density, a.across, a.coarser)
-        text = middle_of(a.scroll, maps) if a.scroll and not a.middle else None
         if a.middle:
             with open(a.middle) as f:
                 text = f.read()
-        middle = middle_line(text, maps.finer) if text else None
-        finer = round(maps.voxel_um / a.surface_voxel_um) if a.surface_voxel_um else maps.finer
-        slopes = read_slopes(Volume(density), [Volume(v) for v in across], coarser, maps.voxel_um)
+        maps = find(a.scroll, a.scan) if a.scroll else Addresses("", a.voxel_um)
+        if a.scroll:
+            windings = number_scroll(a.scroll, maps, text)
+        else:
+            slopes = read_slopes(Volume(a.density), [Volume(v) for v in a.across], a.coarser, a.voxel_um)
+            windings = number_windings(*slopes, middle_line(text) if text else None, log=print)
     except (ValueError, OSError) as e:
         p.error(str(e))
-    windings = number_windings(*slopes, middle, log=print)
+    finer = round(maps.voxel_um / a.surface_voxel_um) if a.surface_voxel_um else maps.finer
     low, high = windings.voxels(np.flatnonzero(windings.fit > 0.5)[[0, -1]])
     starts = [(h + 0.5) / finer - 0.5 for h in a.height] if a.height else np.arange(low, high - a.tall, 0.75 * a.tall)
     for start in starts:
