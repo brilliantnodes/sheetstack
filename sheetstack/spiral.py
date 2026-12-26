@@ -3,13 +3,15 @@
 The spiral fit of the Vesuvius Challenge (https://github.com/ScrollPrize/villa/tree/main/spiral-fitting) unrolls a whole
 scroll at once. Two of the things it feeds on are slow to make by hand: small surfaces that stay on one winding, and
 points of which one knows how many windings they are apart. A stack holds both. Every connected certain part becomes a
-patch, and every few millimetres the certain sheets above each other are noted down.
+patch, and every few millimetres the certain sheets above each other are noted down. The fit must also be told which way
+the scroll winds outwards. A stack that has gone once round it shows that: there the end of a sheet lies on the beginning
+of the next one, further out or further in.
 
     sheetstack-spiral sheets/PHerc0800 spiral/PHerc0800
 
-writes `patches`, a folder of tifxyz surfaces, and `relative_windings.json`, a VC3D point collection for every place. Both
-count in voxels of the surface prediction, as the organisers' own input for Scroll 1 does: 9.6 micrometres where the scan
-has 2.4.
+writes `patches`, a folder of tifxyz surfaces, `relative_windings.json`, a VC3D point collection for every place, and
+`scroll.json` for the input manifest of the fit. All count in voxels of the surface prediction, as the organisers' own
+input for Scroll 1 does: 9.6 micrometres where the scan has 2.4.
 """
 from __future__ import annotations
 
@@ -21,10 +23,11 @@ from itertools import groupby
 import numpy as np
 from scipy.ndimage import binary_erosion
 
-from .join import Sheet, read
+from .join import SHARED, Sheet, read, relations
 from .surface import write_tifxyz
 
 EDGE = 2  # grid points: the fit cuts off the outermost one of a patch, so notes keep this far away from the edge
+CLEAR = 2, 0.75  # so many stacks, and this share of all that say something, must agree on the way a scroll winds
 
 
 def turning(sheets: list[Sheet]) -> float:
@@ -40,6 +43,24 @@ def turning(sheets: list[Sheet]) -> float:
             longer = np.linalg.norm(np.diff(b.points, axis=axis), axis=-1) - np.linalg.norm(np.diff(a.points, axis=axis), axis=-1)
             angle[axis] += longer[there].sum() / apart / max(there.any(axis).sum(), 1)
     return float(angle[np.abs(angle).argmax()] / max(len(sheets) - 1, 1))
+
+
+def winds(sheets: list[Sheet], outward: float) -> int:
+    """Which way the scroll winds outwards: 1 = as atan2(y, x) grows, which the fit calls CW, -1 = the other way, ACW, 0 = the
+    stack does not say. It says it only if one certain part goes all the way round the scroll, from the beginning of a sheet
+    to its end; across a gap the count can slip. outward: above zero if the sheets with the higher numbers lie further out."""
+    votes, grid, meet = np.zeros(2, int), sheets[len(sheets) // 2].points, relations(sheets)[1]
+    for axis, length in enumerate(grid.shape[:2]):
+        y, x = np.moveaxis(grid[..., 1:], (-1, axis), (0, 1))
+        area = np.median((x * np.roll(y, -1, 0) - y * np.roll(x, -1, 0)).sum(0))  # above zero if the angle grows along this axis
+        for (i, j), places in meet.items():
+            further = sheets[j].number - sheets[i].number  # who follows the end of sheet i for one turn gets so many sheets further
+            if abs(further) == 1:
+                here, there, gone = tuple(places[:, :2].T), tuple(places[:, 2:].T), places[:, axis] - places[:, axis + 2]
+                whole = np.any([(s.parts[here] > 0) & (s.parts[here] == s.parts[there]) for s in (sheets[i], sheets[j])], 0)
+                count = (whole & (gone > length / 2)).sum(), (whole & (gone < -length / 2)).sum()  # here sheet i ends, or begins
+                votes += count if further * outward * area > 0 else count[::-1]
+    return int(np.sign(votes[0] - votes[1])) if votes.max() > max(3 * votes.min(), SHARED) else 0
 
 
 def notes(sheets: list[Sheet], every: tuple[int, int]) -> list[list[tuple[int, np.ndarray]]]:
@@ -74,15 +95,15 @@ def collection(name: str, points: list[tuple[float, np.ndarray]], first: int) ->
 
 
 def main():
-    p = argparse.ArgumentParser(prog="sheetstack-spiral", description="Write the certain parts of stacks as input for the spiral fit of the Vesuvius Challenge.")
+    p = argparse.ArgumentParser(prog="sheetstack-spiral", description="Write the certain parts of stacks as input for the spiral fit of the Vesuvius Challenge, and tell which way the scroll winds.")
     p.add_argument("sheets", help="folder with the stacks of one scroll, as sheetstack wrote them")
-    p.add_argument("out", help="folder for the patches and relative_windings.json")
+    p.add_argument("out", help="folder for the patches, relative_windings.json and scroll.json")
     p.add_argument("--only", nargs="*", help="names of surfaces (default: all)")
     p.add_argument("--least", type=float, default=0.1, help="size a patch must have, in cm2 (default 0.1)")
     p.add_argument("--every", type=float, default=3.0, help="distance between two notes, in mm (default 3)")
     p.add_argument("--outside", choices=("p", "m"), help="the side of the stacks that faces the outside of the scroll (default: the one with the longer sheets)")
     a = p.parse_args()
-    collections, patches, area, points = {}, 0, 0.0, 1
+    collections, patches, area, points, ways = {}, 0, 0.0, 1, []
     every_sheet = read(a.sheets, a.only)
     if not every_sheet:
         p.error(f"no sheets in {a.sheets}")
@@ -104,6 +125,7 @@ def main():
         if abs(outward) < 1:
             print(f"{surface}: goes round the scroll by {np.degrees(outward):.0f} degrees only, which does not tell its outside; no notes without --outside", flush=True)
             continue
+        ways.append(winds(sheets, outward))
         for i, note in enumerate(notes(sheets, tuple(max(2 * EDGE + 1, round(a.every * 1000 / um / s)) for s in spacing)), 1):
             collections[str(len(collections) + 1)] = collection(f"{surface} {i}", [(np.sign(outward) * n, q) for n, q in note], points)
             points += len(note)
@@ -111,6 +133,14 @@ def main():
     with open(os.path.join(a.out, "relative_windings.json"), "w") as f:
         json.dump({"vc_pointcollections_json_version": "1", "collections": collections}, f, indent=1)
     print(f"{patches} patches with {area:.1f} cm2, {len(collections)} notes on {points - 1} points in {a.out}")
+    for sense, says, others in (("CW", ways.count(1), ways.count(-1)), ("ACW", ways.count(-1), ways.count(1))):
+        if says >= max(CLEAR[0], CLEAR[1] * (says + others)):
+            with open(os.path.join(a.out, "scroll.json"), "w") as f:
+                json.dump({"voxel_size_um": um, "spiral_outward_sense": sense}, f, indent=1)
+            print(f"the scroll winds outwards {sense}: so say {says} of the {says + others} stacks in which one certain part goes all the way round")
+            break
+    else:
+        print(f"which way the scroll winds outwards is not clear: {ways.count(1)} stacks say CW, {ways.count(-1)} ACW")
 
 
 if __name__ == "__main__":

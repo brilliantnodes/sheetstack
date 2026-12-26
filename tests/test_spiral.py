@@ -38,6 +38,25 @@ def test_a_note_ends_at_a_sheet_that_is_not_certain():
         assert np.allclose([np.hypot(*(p[1:] - 3000)) for _, p in note], [300 + 11 * (n + 2) for n, _ in note])
 
 
+@pytest.mark.parametrize("pitch", (12, -12, 0))
+@pytest.mark.parametrize("turned", (False, True))
+def test_a_stack_that_has_gone_round_tells_which_way_the_scroll_winds(pitch, turned):
+    a, z = np.meshgrid(np.radians(np.linspace(0, 400, 110)), np.arange(30) * 20.0)
+    sheets = []
+    for k in range(5):
+        radius = 300 - 12 * k + pitch * a / (2 * np.pi)  # the higher the number, the further in
+        points = np.stack([500 + z, 3000 + radius * np.sin(a), 3000 + radius * np.cos(a)], -1)
+        points = points.swapaxes(0, 1) if turned else points
+        ones = np.ones(points.shape[:2], int)
+        sheets.append(Sheet("a", k - 2, points, ones > 0, normals(points), ones * (k + 1), ones * 0.97, (20.0, 20.0)))
+    assert spiral.turning(sheets) < -1
+    assert spiral.winds(sheets, spiral.turning(sheets)) == np.sign(pitch)  # sheets that end where they began have slipped over one
+    for s in sheets:
+        s.parts[(slice(None),) * (not turned) + (slice(50, 53),)] = 0  # a gap from edge to edge
+        s.parts[(slice(None),) * (not turned) + (slice(53, None),)] *= 10
+    assert spiral.winds(sheets, spiral.turning(sheets)) == 0
+
+
 def test_patches_and_notes_of_a_stack(scroll, tmp_path, monkeypatch, capsys):
     points, mask, spacing = rough_surface()
     write_tifxyz(str(tmp_path / "rough"), points, mask, (spacing, spacing))
@@ -50,6 +69,7 @@ def test_patches_and_notes_of_a_stack(scroll, tmp_path, monkeypatch, capsys):
     assert "no notes without --outside" in capsys.readouterr().out
     monkeypatch.setattr(sys, "argv", [*call, "--outside", "m"])
     spiral.main()
+    assert "is not clear" in capsys.readouterr().out and not (tmp_path / "out" / "scroll.json").exists()
 
     patches = [read_tifxyz(str(f)) for f in sorted((tmp_path / "out" / "patches").iterdir())]
     on = [np.round(number(p[m])).astype(int) for p, m, _ in patches]

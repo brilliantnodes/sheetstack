@@ -85,8 +85,8 @@ def main():
     p.add_argument("single", help="tifxyz folder of the single surface")
     p.add_argument("stack", help="the folders that sheetstack wrote, without _0, _p1 ...")
     p.add_argument("out")
-    p.add_argument("--row", type=int, required=True, help="grid point of the stack in the middle of the picture")
-    p.add_argument("--column", type=int, required=True)
+    p.add_argument("--row", type=int, help="grid point of the stack in the middle of the picture (default: the middle of the stack)")
+    p.add_argument("--column", type=int)
     p.add_argument("--size", type=int, nargs=2, default=(700, 1200), help="height and width of the flat view in voxels")
     p.add_argument("--across", type=int, default=420, help="width of the view across the scroll in voxels")
     p.add_argument("--zoom", type=float, default=1.0, help="pixels per voxel in the flat view")
@@ -98,6 +98,7 @@ def main():
     finer = round(maps.voxel_um / a.surface_voxel_um) if a.surface_voxel_um else maps.finer
     single, sheets = read(a.single, finer), [read(f"{a.stack}_{s}", finer) for s in STACK]
     middle = sheets[2]
+    a.row, a.column = (n // 2 if k is None else k for k, n in zip((a.row, a.column), middle[1].shape))
     place = middle[0][a.row, a.column]
     # the same place on the single surface
     d = np.where(single[1], np.linalg.norm(single[0] - place, axis=-1), np.inf)
