@@ -110,7 +110,7 @@ def read(folder: str, names: list[str] | None = None) -> list[Sheet]:
             x, y, z, parts, chance = (tifffile.imread(os.path.join(at, f"{k}.tif")) for k in ("x", "y", "z", "parts", "chance"))
             points = np.stack([z, y, x], -1).astype(np.float64)
             mask = (points > 0).all(-1)
-            if not mask.any():
+            if not mask.any() or min(mask.shape) < 2:
                 continue
             with open(os.path.join(at, "meta.json")) as f:
                 scale = json.load(f)["scale"]

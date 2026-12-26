@@ -1,11 +1,13 @@
 """One count of turns for many stacks, on a made-up scroll in which the right answer is known."""
+import json
 from dataclasses import replace
 
 import numpy as np
 import pytest
+import tifffile
 
 from sheetstack.surface import normals
-from sheetstack.turns import MUCH, SMALL, Sheet, around, aside, count_turns, join_tiles, longest_strip, mended, middle_line, settled
+from sheetstack.turns import MUCH, SMALL, Sheet, around, aside, count_turns, join_tiles, longest_strip, mended, middle_line, read, settled
 
 
 class Spiral:
@@ -204,6 +206,16 @@ def test_the_surest_links_win():
     ring = np.array([[0, n, 1, 5 * MUCH], [n, 2 * n, 1, 4 * MUCH], [0, 2 * n, 3, 1.2 * MUCH]])
     group, number = joined(3 * n, *links, ring)
     assert len(np.unique(group)) == 1 and number[n] - number[0] == 1 and number[2 * n] - number[n] == 1
+
+
+@pytest.mark.parametrize("rows, there", ((1, 0), (2, 1)))
+def test_a_sheet_of_one_row_is_no_sheet(tmp_path, rows, there):
+    (tmp_path / "a_0").mkdir()
+    (tmp_path / "a.json").write_text(json.dumps({"sheets": {"+0": {}}}))
+    (tmp_path / "a_0" / "meta.json").write_text(json.dumps({"scale": [0.25, 0.25]}))
+    for name in ("x", "y", "z", "parts", "chance"):
+        tifffile.imwrite(tmp_path / "a_0" / f"{name}.tif", np.full((rows, 3), 9, np.uint8 if name in ("parts", "chance") else np.float32))
+    assert len(read(str(tmp_path))) == there
 
 
 @pytest.mark.parametrize("way", (1, -1))

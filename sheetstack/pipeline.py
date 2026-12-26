@@ -125,10 +125,15 @@ def look_again(maps: Maps, points: np.ndarray, normal: np.ndarray, mask: np.ndar
         stack.heights[i] = height + fitter.centred(found, alone[i])
 
 
+def enough(mask: np.ndarray) -> bool:
+    """Whether there is papyrus on so much of a surface that one can work with it."""
+    return (cells(mask.astype(np.float32), CELL) > 0.5).sum() >= 64
+
+
 def separate(maps: Maps, points: np.ndarray, mask: np.ndarray, count: int = 5, level: float = LEVEL, log=None) -> Result:
     """points, mask: a surface with a point every 4 voxels (see `refine`); count: how many sheets; level: the least chance
     of being right for the parts that are called certain."""
-    if (cells(mask.astype(np.float32), CELL) > 0.5).sum() < 64:
+    if not enough(mask):
         raise ValueError(f"too small: papyrus must cover at least 64 squares of {CELL * STEP} x {CELL * STEP} voxels")
     some = tuple(np.argwhere(mask)[::200].T)
     if maps.prediction.layers(points[some], normals(points)[some], REACH).any(0).mean() < 0.1:
@@ -141,12 +146,15 @@ def separate(maps: Maps, points: np.ndarray, mask: np.ndarray, count: int = 5, l
         if log:
             log(f"moved as a whole by {way:.0f} voxels: there the stack holds {then:.0%} of the rough surface, not {now:.0%}")
         points, mask, distance = along_first(maps, *walk(maps.prediction, points, mask, way, log), log)
+    unbroken = without_leaps(points, mask)
+    if not enough(unbroken):
+        raise ValueError("this surface leaps nearly everywhere: too little of it hangs together")
     normal = normals(points)
     room = int(np.clip(round((count / 2 + 1) * distance), REACH, 3 * REACH))  # for all sheets, and one more on either side
     columns = read_columns(maps, points, normal, mask, room)
     stack = fit(columns, count, log=log)
     look_again(maps, points, normal, mask, stack)
-    result = Result(points, normal, without_leaps(points, mask), columns, stack, chance(stack))
+    result = Result(points, normal, unbroken, columns, stack, chance(stack))
     if maps.scan is not None:
         h, w = columns.papyrus.shape
         inside = result.mask[: h * CELL, : w * CELL]

@@ -122,6 +122,15 @@ def test_a_surface_that_cannot_work_is_said_so(scroll, tmp_path, change, words):
         run(str(tmp_path / "rough"), Maps.open(Addresses(scroll["prediction"], VOXEL_UM)), str(tmp_path / "out"), log=None)
 
 
+def test_a_surface_that_leaps_everywhere_is_said_so(scroll, tmp_path, monkeypatch):
+    points, mask, spacing = rough_surface()
+    write_tifxyz(str(tmp_path / "rough"), points, mask, (spacing, spacing))
+    monkeypatch.setattr(pipeline, "without_leaps", lambda points, mask: mask & (np.arange(mask.shape[1]) < 4))
+    with pytest.raises(ValueError, match="leaps nearly everywhere"):
+        run(str(tmp_path / "rough"), Maps.open(Addresses(scroll["prediction"], VOXEL_UM)), str(tmp_path / "out"), log=None)
+    assert not (tmp_path / "out").exists()
+
+
 def test_on_from_the_last_sheet_to_the_next_ones(scroll, tmp_path, monkeypatch, capsys):
     points, mask, spacing = rough_surface()
     write_tifxyz(str(tmp_path / "rough"), points, mask, (spacing, spacing))

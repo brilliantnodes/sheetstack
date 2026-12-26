@@ -31,6 +31,7 @@ sheetstack = "sheetstack.__main__:main"
 sheetstack-start = "sheetstack.start:main"
 sheetstack-join = "sheetstack.join:main"
 sheetstack-spiral = "sheetstack.spiral:main"
+sheetstack-scroll = "sheetstack.whole:main"
 
 [tool.hatch.version]
 path = "sheetstack/__init__.py"

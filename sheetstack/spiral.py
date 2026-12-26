@@ -143,7 +143,7 @@ def write_stacks(a: argparse.Namespace) -> tuple[dict, str | None, np.ndarray]:
     os.makedirs(a.out, exist_ok=True)
     with open(os.path.join(a.out, "relative_windings.json"), "w") as f:
         json.dump({"vc_pointcollections_json_version": "1", "collections": collections}, f, indent=1)
-    print(f"{patches.total()} patches with {area:.1f} cm2, {len(collections)} notes on {points - 1} points in {a.out}")
+    print(f"{patches.total()} patches with {area:.1f} cm2, {len(collections)} notes on {points - 1} points")
     if count.lead >= CLEAR:
         sense = "CW" if count.outward == 1 else "ACW"
         print(f"the scroll winds outwards {sense}: links between sheets that weigh {count.lead:.0f} fit a count of turns that way and not one the other way")

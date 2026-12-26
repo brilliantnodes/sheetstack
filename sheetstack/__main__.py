@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import json
 import os
 import sys
@@ -13,6 +14,11 @@ def whole_number(finer: float) -> int:
     if round(finer) < 1 or abs(finer / round(finer) - 1) > 0.02:
         raise ValueError(f"one voxel of the prediction must be as long as a whole number of voxels of the surface, not {finer:.3g}")
     return round(finer)
+
+
+def named(given: list[str]) -> list[str]:
+    """The surfaces that were named. On Windows it is left to the program to find out what a * stands for."""
+    return [path for name in given for path in sorted(glob.glob(name)) or [name]]
 
 
 def last_sheet(out: str, name: str, sign: str) -> str | None:
@@ -66,7 +72,7 @@ def main():
         p.error(str(e))
     there = lambda name: a.new and os.path.exists(os.path.join(a.out, f"{name}.json"))
     failed = 0
-    for surface in a.surface:
+    for surface in named(a.surface):
         first = os.path.basename(os.path.normpath(surface))
         try:
             if not there(first):
