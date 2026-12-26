@@ -272,12 +272,12 @@ A scroll is one long strip of papyrus, and `sheetstack-join` cuts it into pages 
 | PHerc. 125 | 150 | 20 | 291 | 97.0 % of 50,332 | 648 of 659 | 66 | 5 | 15 |
 | PHerc. 211 | 51 | 10 | 329 | 97.4 % of 55,355 | 687 of 702 | 31 | 2 | 6 |
 | PHerc. 800 | 41 | 8 | 404 | 98.3 % of 74,794 | 1,020 of 1,033 | 59 | 7 | 2 |
-| PHerc. 813 | 18 | 5 | 40 | 99.9 % of 6,395 | 75 of 75 | 2 | 0 | 0 |
-| all | | | 1,197 | 96.4 % of 225,107 | 3,002 of 3,043 | 231 | 21 | 72 |
+| PHerc. 813 | 18 | 5 | 47 | 100.0 % of 7,252 | 86 of 86 | 2 | 0 | 0 |
+| all | | | 1,204 | 96.4 % of 225,964 | 3,013 of 3,054 | 231 | 21 | 72 |
 
 *Places*: certain places in crops through which the strip comes twice or more, and the share of them whose number is the one their turn asks for. *Next turn*: how many times the next turn of the strip is on the next sheet, crop by crop. *Over gaps*: from one certain turn to another with turns in between that are not certain there; KOLLEMA may count as many sheets as the pages, or more, or fewer. Where it counts more, the pages are wrong. Where it counts fewer, they may be, or sheets are torn away there or too crushed to be told apart.
 
-[The step-by-step page](scroll3.md) unrolls all of PHerc. 332, from the public maps alone. In the others, the public surfaces cover only a part of every fifth to twentieth turn, so their strips have wide gaps. The count of turns was worked out on PHerc. 332, with this table in sight: how much must speak for joining two groups of tiles was chosen on it. In the other four it was counted once, afterwards, and nothing in the count was changed since.
+[The step-by-step page](scroll3.md) unrolls all of PHerc. 332, from the public maps alone. In the others, the public surfaces cover only a part of every fifth to twentieth turn, so their strips have wide gaps. The count of turns was worked out on PHerc. 332, with this table in sight: how much must speak for joining two groups of tiles was chosen on it. In the other four it was counted once, afterwards, and only one thing was changed since: where the sheets do not tell which way a scroll winds, the count had guessed it, and now it asks the public catalogue. That gave PHerc. 813 another strip. The first one had 75 steps of 75 right.
 
 ```bash
 curl -LO https://github.com/AndreasHad04/kollema/releases/latest/download/labels_PHerc0332.zip

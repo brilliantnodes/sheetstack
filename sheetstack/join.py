@@ -14,9 +14,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from dataclasses import dataclass, replace
 
 import numpy as np
+import requests
 import tifffile
 from scipy.interpolate import LinearNDInterpolator
 from scipy.ndimage import distance_transform_edt, gaussian_filter, label, map_coordinates, maximum_filter
@@ -25,8 +27,9 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial import Delaunay
 
 from .even import TORN, directions, lay_flat_graph
+from .opendata import BUCKET, Addresses, facts, winds
 from .surface import STEP, at_places, quad_areas, refine, write_tifxyz
-from .turns import ON, Sheet, between, count_turns, read
+from .turns import CLEAR, ON, Count, Sheet, between, count_turns, read
 
 AROUND = 15  # grid points: so far around its certain places a sheet is shown on a page
 WIDE = 256  # columns of a page that are drawn at a time
@@ -203,11 +206,24 @@ def put_together(sheets: list[Sheet], mine: list[np.ndarray], links: list, every
     return Page(points, mask, certain, np.where(certain, chance, 0), source, turn, sheets, 0)
 
 
-def pages(sheets: list[Sheet], least: int = 300, longest: float = 40_000, log=None):
+def which_way(count: Count, known: bool) -> str:
+    """What to say of the way a scroll winds. known: whether it was told, by the public catalogue or with --outwards."""
+    way, other = ("CW", "ACW")[:: count.outward]
+    if known:
+        return f"the scroll winds outwards {way}" + (f", but the links between the sheets fit better if it is {other}: see who is right" if count.lead <= -CLEAR else "")
+    if count.lead >= CLEAR:
+        return f"the scroll winds outwards {way}: links between sheets that weigh {count.lead:.0f} fit a count of turns that way and not one the other way"
+    return (f"nobody says which way the scroll winds outwards, and the links between the sheets do not tell it: {way} is a guess. If it is wrong, "
+            f"the pages stand on their head, and what lies on the two sides of a gap may be in the wrong order. Then use --outwards {other}")
+
+
+def pages(sheets: list[Sheet], least: int = 300, longest: float = 40_000, log=None, outward: int = 0):
     """All pages, in the order in which the scroll was read: first those of the longest strip, then those of smaller ones that
-    cannot be linked to it. least: certain grid points a page must have; longest: length of a page, in voxels."""
-    sheets, meet, count = count_turns(sheets)
+    cannot be linked to it. least: certain grid points a page must have; longest: length of a page, in voxels; outward: which way
+    the scroll winds, as for `count_turns`."""
+    sheets, meet, count = count_turns(sheets, outward)
     if log:
+        log(which_way(count, bool(outward)))
         same, other, apart = count.links["on"]
         log(f"certain parts of two surfaces lie on each other at {same + other + apart} grid points; at {same} the count of turns says the same, at {other} it does not, and {apart} link strips that are not joined")
     group, number = (np.append(a, -1) for a in (count.group, count.number))  # the last one for places that are not certain
@@ -276,6 +292,15 @@ def save(page: Page, folder: str, voxel_um: float, maps=None, finer: int = 1) ->
     return meta
 
 
+def told(scan: str | None) -> str | None:
+    """Which way the scroll winds outwards by the public catalogue. scan: the address of its scan."""
+    public = re.match(re.escape(BUCKET) + r"(\w+)/volumes/(\d+)", scan or "")
+    try:
+        return winds(facts(*public.groups())) if public else None
+    except (KeyError, requests.RequestException):  # it is not in there yet, or nobody answers
+        return None
+
+
 def main():
     p = argparse.ArgumentParser(prog="sheetstack-join", description="Put the sheets of many surfaces of one scroll in their places on its long strip of papyrus, and cut it into pages.")
     p.add_argument("sheets", help="folder with the stacks of one scroll, as sheetstack wrote them")
@@ -283,6 +308,7 @@ def main():
     p.add_argument("--only", nargs="*", help="names of surfaces (default: all)")
     p.add_argument("--longest", type=float, default=40.0, help="length of a page, in cm (default 40)")
     p.add_argument("--least", type=float, default=1.0, help="certain papyrus a page must have, in cm2 (default 1)")
+    p.add_argument("--outwards", choices=("CW", "ACW"), help="which way the scroll winds outwards: CW if its turns get further out as atan2(y, x) grows, ACW if the other way round (default: as the public catalogue says, or else as the sheets tell)")
     p.add_argument("--no-flat", action="store_true", help="no flat picture of the pages, for which the scan is read once more")
     a = p.parse_args()
     sheets = read(a.sheets, a.only)
@@ -290,14 +316,14 @@ def main():
         p.error(f"no sheets in {a.sheets}")
     with open(os.path.join(a.sheets, f"{sheets[0].surface}.json")) as f:
         report = json.load(f)
-    um, maps = report["voxel_um"], None
-    if "scan" in report.get("maps", {}) and not a.no_flat:
-        from .opendata import Addresses
+    um, maps, scan = report["voxel_um"], None, report.get("maps", {}).get("scan")
+    if scan and not a.no_flat:
         from .pipeline import Maps
 
         maps = Maps.open(Addresses(voxel_um=um, **report["maps"]))
+    outward = {"CW": 1, "ACW": -1}.get(a.outwards or told(scan), 0)
     least, number = a.least / (um * 1e-4) ** 2 / np.prod(sheets[0].spacing), 0
-    for number, page in enumerate(pages(sheets, least, a.longest * 1e4 / um, print), 1):
+    for number, page in enumerate(pages(sheets, least, a.longest * 1e4 / um, print, outward), 1):
         meta = save(page, os.path.join(a.out, f"page{number:03d}"), um, maps, report.get("finer", 1))
         high, wide = (n * page.pieces[0].spacing[0] * um / 1e4 for n in page.mask.shape)
         print(f"{meta['name']}: strip {page.strip}, turns {meta['turns'][0]:.1f} to {meta['turns'][1]:.1f}, {high:.1f} x {wide:.1f} cm, {meta['certain_cm2']:.2f} of {meta['area_cm2']:.2f} cm2 certain, from {len(page.pieces)} pieces", flush=True)

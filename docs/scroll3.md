@@ -123,6 +123,7 @@ sheetstack-join sheets/PHerc0332 pages/PHerc0332
 ```
 
 ```
+the scroll winds outwards ACW: links between sheets that weigh 10857 fit a count of turns that way and not one the other way
 certain parts of two surfaces lie on each other at 1617539 grid points; at 1600515 the count of turns says the same, at 1920 it does not, and 15104 link strips that are not joined
 page001: strip 1, turns 42.5 to 47.8, 6.6 x 36.5 cm, 18.33 of 52.19 cm2 certain, from 113 pieces
 page002: strip 1, turns 37.0 to 42.5, 7.2 x 36.4 cm, 88.40 of 170.99 cm2 certain, from 208 pieces
@@ -136,7 +137,7 @@ page008: strip 3, turns 0.3 to 12.4, 2.1 x 33.3 cm, 14.94 of 29.78 cm2 certain, 
 page019: strip 13, turns 0.9 to 6.4, 1.3 x 26.8 cm, 1.27 of 5.28 cm2 certain, from 10 pieces
 ```
 
-This takes five minutes and 3.2 GB of memory. A scroll is one long strip of papyrus. The command counts for every certain place how often the strip has gone round the scroll there, over all 209 stacks together, and puts it where it belongs. The first line says how well that works out: where certain parts of two surfaces lie on each other, the count says the same for both, but for one place in 800.
+This takes five minutes and 3.2 GB of memory. A scroll is one long strip of papyrus. The command counts for every certain place how often the strip has gone round the scroll there, over all 209 stacks together, and puts it where it belongs. For that it has to know which way the scroll winds outwards. The public catalogue leaves it open for PHerc. 332, but the sheets tell: where one goes all the way around the scroll, it comes to lie on the next one, further out or further in, and only one of the two fits. The second line says how well the count works out: where certain parts of two surfaces lie on each other, the count says the same for both, but for one place in 800.
 
 Strip 1 is most of the scroll: 48 turns, 2.2 m long and up to 7.3 cm high, cut into 6 pages from the outside towards the middle, each of them the right way up. It holds 87 % of all that is certain. Strip 2 is the core, where it goes on for another nine or ten turns. Which of the two is right could not be settled, because the papyrus in between is crushed, so the core stays a strip of its own. The others are small pieces from the lower end of the scroll and from its outermost turns.
 

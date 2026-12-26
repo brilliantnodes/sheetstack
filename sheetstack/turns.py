@@ -42,6 +42,7 @@ SURE = {  # logarithm of the odds that a link is right, and the number of grid p
     "next": (4.5, 60),  # tiles of neighbouring sheets, one above the other
     "beyond": (2.5, 60),  # the same with sheets in between that are not certain there
 }
+CLEAR = 10.0  # so much more must the links weigh that fit one way for a scroll to wind than those that fit the other: two of the surest kind
 MUCH, MOST, SMALL = 100.0, 0.7, 50  # two groups of at least SMALL tiles are joined if the links that agree weigh MUCH more than all others, and make up MOST
 
 
@@ -66,7 +67,13 @@ class Count:
     group: np.ndarray  # of every tile; only numbers of one group can be compared
     number: np.ndarray
     outward: int  # 1 if the scroll winds outwards as the angle grows, -1 if the other way
+    agree: tuple[float, float]  # what the links weigh that say the same as the count, and as the best count for a scroll that winds the other way
     links: dict  # kind of link -> grid points that say the same as the count, that say something else, that link two groups
+
+    @property
+    def lead(self) -> float:
+        """How much better the links fit the way the scroll winds by this count than the other way. From CLEAR on they tell it."""
+        return self.agree[0] - self.agree[1]
 
 
 def nearest_inside(points: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -304,10 +311,11 @@ def join_tiles(count: int, first, second, turns, weight) -> tuple[np.ndarray, np
     return group, number
 
 
-def count_turns(sheets: list[Sheet]) -> tuple[list[Sheet], dict, Count]:
+def count_turns(sheets: list[Sheet], outward: int = 0) -> tuple[list[Sheet], dict, Count]:
     """One count of turns for all sheets -> the sheets with their angles, on upright grids; where they lie on each other; and
-    the count. The scroll winds outwards the way that fits more of what the links say; if they do not tell, the way on which
-    the strip gets further away from the middle."""
+    the count. outward: which way the scroll winds, as in `Count`, if that is known. If it is not, it winds the way that fits
+    more of what the links say; if they do not tell, the way on which the strip gets further away from the middle, which is
+    little more than a guess."""
     line, turned, outside = middle_line(sheets), [], []
     for _, stack in groupby(sheets, key=lambda s: s.surface):
         stack, side = upright(sorted(stack, key=lambda s: s.number), line)
@@ -317,21 +325,22 @@ def count_turns(sheets: list[Sheet]) -> tuple[list[Sheet], dict, Count]:
     tiles = cut_in_tiles(sheets)
     count = max((int(t.max()) for t in tiles), default=-1) + 1
     if not count:
-        return sheets, meet, Count(tiles, np.zeros(0, int), np.zeros(0, int), 1, {name: (0, 0, 0) for name in SURE})
+        return sheets, meet, Count(tiles, np.zeros(0, int), np.zeros(0, int), outward or 1, (0.0, 0.0), {name: (0, 0, 0) for name in SURE})
     kind, first, second, turns, further, places = links(sheets, tiles, meet, outside)
     weight = np.zeros(len(places))
     for name, (sure, enough) in SURE.items():
         weight[kind == name] = sure * np.minimum(1, places[kind == name] / enough)
     certain = [t >= 0 for t in tiles]
     tile, angle, distance = (np.concatenate(k) for k in zip(*((t[c], s.angle[c], around(s.points, line)[1][c]) for s, t, c in zip(sheets, tiles, certain))))
-    found = []
-    for outward in (-1, 1):
-        group, number = join_tiles(count, first, second, turns + outward * further, weight)
+    found = {}
+    for way in (-1, 1):
+        group, number = join_tiles(count, first, second, turns + way * further, weight)
         one = group[first] == group[second]
-        same = one & (number[second] - number[first] == turns + outward * further)
+        same = one & (number[second] - number[first] == turns + way * further)
         largest = group[tile] == np.bincount(group[tile]).argmax()
-        further_out = np.cov(outward * (number[tile] + angle)[largest], distance[largest])[0, 1] > 0
-        found.append((round(weight[same].sum(), 3), further_out, outward, group, number, one, same))
-    _, _, outward, group, number, one, same = max(found, key=lambda f: f[:2])
+        further_out = np.cov(way * (number[tile] + angle)[largest], distance[largest])[0, 1]
+        found[way] = round(float(weight[same].sum()), 3), further_out, group, number, one, same
+    outward = outward or max(found, key=lambda way: found[way][:2])
+    (this, _, group, number, one, same), (other, *_) = found[outward], found[-outward]
     told = {name: tuple(int(places[(kind == name) & k].sum()) for k in (same, one & ~same, ~one)) for name in SURE}
-    return sheets, meet, Count(tiles, group, number, outward, told)
+    return sheets, meet, Count(tiles, group, number, outward, (this, other), told)

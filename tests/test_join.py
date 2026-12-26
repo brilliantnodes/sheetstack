@@ -1,5 +1,6 @@
 """Two surfaces that overlap, on a made-up scroll in which the right answer is known."""
 import json
+import sys
 
 import numpy as np
 import pytest
@@ -7,8 +8,9 @@ import tifffile
 from made_up import VOXEL_UM, number, rough_surface
 from test_turns import CLOSE, ROUND, Spiral, stacks
 
+from sheetstack import join
 from sheetstack.join import cuts, laid_out, pages, read, save
-from sheetstack.opendata import Addresses
+from sheetstack.opendata import BUCKET, Addresses
 from sheetstack.pipeline import Maps, run
 from sheetstack.surface import write_tifxyz
 
@@ -146,3 +148,41 @@ def test_cuts():
     found = cuts(way, 600)
     assert [round(b - a) for a, b in found] == [500, 500, 299]  # one half after the other, and what lies behind the gap
     assert sum(((way >= a) & (way < b)).sum() for a, b in found) == len(way)
+
+
+ONE_SIDE = "a", 0, 0.5, slice(10, 40)  # sheets that do not tell which way the scroll winds
+
+
+@pytest.mark.parametrize("catalogue, option, way", [
+    ((True, True), None, 1), ((True, False), None, -1), ((True, False), "CW", 1), ((True, None), None, 0), ((None, None), "ACW", -1), (None, None, 0),
+])
+def test_the_catalogue_is_asked_which_way_the_scroll_winds(tmp_path, monkeypatch, catalogue, option, way):
+    def facts(scroll, scan):
+        return dict(zip(("z_direction_is_top_to_bottom", "left_handed_coordinates"), {("PHerc0001", "20260101000000"): catalogue}[scroll, scan]))
+
+    given = []
+    (tmp_path / "a.json").write_text(json.dumps({"voxel_um": VOXEL_UM, "maps": {"scan": f"{BUCKET}PHerc0001/volumes/20260101000000-{VOXEL_UM}um-masked.zarr/0"}}))
+    monkeypatch.setattr(join, "facts", facts if catalogue else lambda *_: {}["not in there"])
+    monkeypatch.setattr(join, "read", lambda *_: stacks(Spiral(), ONE_SIDE))
+    monkeypatch.setattr(join, "pages", lambda *a: given.append(a[-1]) or [])
+    monkeypatch.setattr(sys, "argv", ["", str(tmp_path), str(tmp_path / "pages"), "--no-flat", *(("--outwards", option) if option else ())])
+    join.main()
+    assert given == [way]
+
+
+@pytest.mark.parametrize("way", (1, -1))
+def test_pages_are_the_right_way_up_if_it_is_known_how_the_scroll_winds(way):
+    """The writing is on the inner side, and seen from there the turns of a page go from the outside of the scroll to its
+    middle, from left to right. So its rows run down the scan or up, as the scroll winds."""
+    said = []
+
+    def down(outward, columns):
+        found = list(pages(stacks(Spiral(way), ("a", 0, 0.5, columns)), least=20, log=said.append, outward=outward))
+        return {np.sign(np.diff(p.points[..., 0], axis=0)[p.mask[1:] & p.mask[:-1]].mean()) for p in found}
+
+    assert down(way, slice(10, 40)) == {-way} and down(-way, slice(10, 40)) == {way}
+    down(0, slice(10, 40))
+    down(-way, slice(None))
+    known, wrong, guessed, denied = said[::2]
+    assert known == f"the scroll winds outwards {'CW' if way == 1 else 'ACW'}" != wrong and "see who is right" not in wrong
+    assert "is a guess" in guessed and "see who is right" in denied

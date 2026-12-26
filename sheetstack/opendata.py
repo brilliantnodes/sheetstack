@@ -21,6 +21,7 @@ import requests
 from .volume import asked
 
 BUCKET = "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/"
+WINDS = "z_direction_is_top_to_bottom", "left_handed_coordinates"  # the two facts of the catalogue that tell which way a scroll winds
 PREDICTION = re.compile(r"(\d+)-surface-.*-surface-m7-L(\d)-th0\.2\.zarr")
 
 
@@ -88,6 +89,14 @@ def coarsest(maps: Addresses) -> tuple[str, tuple[str, str], float]:
 def facts(scroll: str, scan: str) -> dict:
     """What the public catalogue says about a scan. None stands for what nobody has settled yet."""
     return json.loads(read(BUCKET + "metadata.json"))["samples"][scroll]["volumes"][scan]["properties"]
+
+
+def winds(known: dict) -> str | None:
+    """Which way a scroll winds outwards on a scan, by what `facts` knows of it: "CW" if its turns get further out as
+    atan2(y, x) grows, "ACW" if they do the other way round, None if that is not settled. The catalogue says which end of the
+    scan is the top of the scroll, and whether the scan is a mirror image; and seen from their top, all scrolls wind the same way."""
+    top_first, mirrored = (known.get(k) for k in WINDS)
+    return None if None in (top_first, mirrored) else "CW" if top_first == mirrored else "ACW"
 
 
 def middle_of(scroll: str, maps: Addresses) -> str | None:

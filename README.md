@@ -35,7 +35,7 @@ At some spots of PHerc. 139 two of the published turns run into each other, and 
 - **Reads and writes tifxyz**, ready for VC3D, rendering and ink detection.
 - **Needs only a surface prediction.** The scan and the lasagna maps are used when they are there, and help.
 - **Feeds the [spiral fit](#feed-the-spiral-fit)** with all it needs to begin on a scroll nobody has worked on: patches, winding notes, middle line, outermost winding, the number of windings and the way they wind.
-- **Ready-made pages** of 19 closed scrolls: 2,159 cm² of certain papyrus, every place with the number of its turn, and next to them the input for the spiral fit. They were made from 683 rough surfaces, 231 public ones and 452 drawn by `sheetstack-start`. [Download](https://github.com/brilliantnodes/sheetstack/tree/pages).
+- **Ready-made pages** of 19 closed scrolls: 2,171 cm² of certain papyrus, every place with the number of its turn, and next to them the input for the spiral fit. They were made from 683 rough surfaces, 231 public ones and 452 drawn by `sheetstack-start`. [Download](https://github.com/brilliantnodes/sheetstack/tree/pages).
 
 ## Use it
 
@@ -123,7 +123,7 @@ A page shows a sheet up to 3 mm around its certain places. Where papyrus is miss
 
 To read ink, use the certain parts. The rest of a sheet is a good guess that keeps its neighbours in order, no more. Two certain parts of one sheet that are not connected are on the same turn most of the time, not always; on a page, the count of turns has put them in order.
 
-**Which way up?** Pages are ready to be read: not mirrored, and with the top of the scroll above. A sheet lies the way the rough surface did. Those of `sheetstack-start` and the public ones all lie alike: you look at them from the middle of the scroll, as the reader did, so writing is never mirrored. It is upright where the scroll winds outwards `ACW` and stands on its head where it winds `CW`, because the scan then begins at the lower end; [the list](docs/scrolls.md) tells which scroll winds which way. Render them with `vc_render_tifxyz --flip-normals`, and the layers rise towards the middle of the scroll, as in the published renders from which the ink models learned.
+**Which way up?** Pages are ready to be read: not mirrored, and with the top of the scroll above. For that one has to know which way the scroll winds outwards. `sheetstack-join` takes it from the public catalogue, or else from the sheets, if they go all the way around. If nobody knows, it guesses and says so, and `--outwards CW` or `ACW` sets it right. A sheet lies the way the rough surface did. Those of `sheetstack-start` and the public ones all lie alike: you look at them from the middle of the scroll, as the reader did, so writing is never mirrored. It is upright where the scroll winds outwards `ACW` and stands on its head where it winds `CW`, because the scan then begins at the lower end; [the list](docs/scrolls.md) tells which scroll winds which way. Render them with `vc_render_tifxyz --flip-normals`, and the layers rise towards the middle of the scroll, as in the published renders from which the ink models learned.
 
 ## Feed the spiral fit
 
@@ -181,7 +181,7 @@ Nobody knows the true course of every sheet in a closed scroll, so the sheets we
 - the same in thirteen more scrolls, again from the public maps alone: 63.8 % after the usual step, 93.4 % with `sheetstack`, 99.6 % in its certain parts;
 - against small clean surfaces of a third team ([ATLAS-15k](https://huggingface.co/datasets/Qualzz20/ATLAS-15k));
 - by two runs that know nothing of each other: where certain parts of two overlapping runs lie on each other, 99.8 % of the places agree on which sheet is which;
-- by the turns of the strip: in five scrolls it comes past the same numbered sheets turn after turn, and the next turn is on the next sheet 3,002 times of 3,043;
+- by the turns of the strip: in five scrolls it comes past the same numbered sheets turn after turn, and the next turn is on the next sheet 3,013 times of 3,054;
 - in a made-up scroll in which everything is known (this is what the automatic tests use).
 
 [docs/tests.md](docs/tests.md) has the tables and the commands to repeat them, [docs/results](docs/results) one line per surface.

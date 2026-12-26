@@ -18,7 +18,7 @@ from dataclasses import replace
 import numpy as np
 
 from .counting import sheets_per_voxel
-from .opendata import BUCKET, Addresses, coarsest, facts, inside, read
+from .opendata import BUCKET, WINDS, Addresses, coarsest, facts, inside, read, winds
 from .outline import Outline, outline, scanned
 from .start import EVERY, number_scroll
 from .surface import write_tifxyz
@@ -79,13 +79,10 @@ def settings(whole: Outline, finer: int, share: float) -> dict:
 def outward(known: dict, seen: str | None) -> tuple[dict, str | None]:
     """The two facts of the catalogue that say which way a scroll winds outwards, if they are settled, and the way itself.
     seen: what the stacks say."""
-    flags = {k: known[k] for k in ("z_direction_is_top_to_bottom", "left_handed_coordinates") if known.get(k) is not None}
-    if len(flags) < 2:
-        return flags, seen
-    sense = "CW" if len(set(flags.values())) == 1 else "ACW"
-    if seen and seen != sense:
+    sense = winds(known)
+    if sense and seen and seen != sense:
         print(f"the public catalogue says {sense}, and so does inputs.json: see who is right before you fit")
-    return flags, sense
+    return {k: known[k] for k in WINDS if known.get(k) is not None}, sense or seen
 
 
 def write(out: str, maps: Addresses, sense: str | None) -> Outline | None:

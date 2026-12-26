@@ -60,6 +60,16 @@ def test_all_stacks_get_one_count(way):
     assert all(other == 0 for _, other, _ in count.links.values())
 
 
+@pytest.mark.parametrize("way", (1, -1))
+def test_one_may_say_which_way_the_scroll_winds(way):
+    """Sheets that lie on one side of the scroll only do not tell it."""
+    spiral = Spiral(way)
+    sheets, _, count = count_turns(stacks(spiral, ("a", 0, 0.5, slice(10, 40))), way)
+    group, turn, points = places(sheets, count)
+    assert len(np.unique(group)) == 1 and count.outward == way and count.lead == 0
+    assert np.ptp(way * turn - spiral.turn(points)) < CLOSE
+
+
 def test_the_sheets_above_and_below_know_the_way_across_a_gap():
     """Of the middle sheet, a wide stretch is not certain. Nothing but its neighbours says that both sides are on one turn."""
     sheets = stacks(Spiral(), ("a", 0, 0.5, slice(None)))
