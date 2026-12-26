@@ -32,6 +32,7 @@ def main():
     p.add_argument("--level", type=float, default=LEVEL, help=f"least chance of being right for what is called certain (default {LEVEL})")
     p.add_argument("--every", type=float, help="voxels between the points of the sheets (default: as many as the surface has)")
     p.add_argument("--threads", type=int, help="processor cores to use (default all)")
+    p.add_argument("--new", action="store_true", help="leave out surfaces that have their sheets in OUT already, so that a run that was stopped goes on")
     a = p.parse_args()
     if bool(a.scroll) == bool(a.prediction):
         p.error("give either --scroll or --prediction")
@@ -52,6 +53,8 @@ def main():
         p.error(str(e))
     failed = 0
     for surface in a.surface:
+        if a.new and os.path.exists(os.path.join(a.out, os.path.basename(os.path.normpath(surface)) + ".json")):
+            continue
         try:
             run(surface, maps, a.out, a.sheets, a.every, a.level)
         except (ValueError, OSError) as e:  # one bad surface does not stop the others

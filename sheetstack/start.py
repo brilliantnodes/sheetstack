@@ -169,12 +169,13 @@ def main():
     p.add_argument("--scan", help="number of the scan, if the scroll has several")
     p.add_argument("--density", help="or your own maps, each one level of a Zarr v2 array. Windings per voxel, times 1000 (lasagna grad_mag)")
     p.add_argument("--across", nargs=2, metavar=("NX", "NY"), help="x and y of the direction across the sheets (lasagna nx and ny)")
+    p.add_argument("--voxel-um", type=float, help="voxel size of the prediction in micrometres, for your own maps")
     p.add_argument("--coarser", type=float, default=16, help="voxels of the prediction along one voxel of your maps (default 16)")
     p.add_argument("--middle", help="middle line of the scroll, as an umbilicus file (default: the newest public one; without one the tool finds it)")
     p.add_argument("--surface-voxel-um", type=float, help="voxel size of the grid the surfaces are drawn on (default: that of the scan)")
     p.add_argument("--height", type=float, nargs="*", help="lower edges of the surfaces, in voxels of that grid (default: the whole scroll)")
     p.add_argument("--tall", type=float, default=800, help="height of a surface in voxels of the prediction (default 800)")
-    p.add_argument("--turn", type=float, nargs="*", help="counted from the middle outwards (default: every fifth, as five sheets are found around each)")
+    p.add_argument("--turn", type=float, nargs="*", help="counted from the middle outwards (default: every third, so that the stacks of five sheets overlap)")
     p.add_argument("--overlap", type=float, default=200, help="so many voxels of the prediction a surface goes on after a full turn, so that pages close without a gap (default 200)")
     a = p.parse_args()
     from .opendata import Addresses, coarsest, find, middle_of
@@ -182,9 +183,9 @@ def main():
     try:
         if bool(a.scroll) == bool(a.density):
             raise ValueError("give either --scroll or --density")
-        if a.density and not a.across:
-            raise ValueError("--density needs --across")
-        maps = find(a.scroll, a.scan) if a.scroll else Addresses("", a.surface_voxel_um or 1.0)
+        if a.density and not (a.across and a.voxel_um):
+            raise ValueError("--density needs --across and --voxel-um")
+        maps = find(a.scroll, a.scan) if a.scroll else Addresses("", a.voxel_um)
         density, across, coarser = coarsest(maps) if a.scroll else (a.density, a.across, a.coarser)
         text = middle_of(a.scroll, maps) if a.scroll and not a.middle else None
         if a.middle:
@@ -192,7 +193,7 @@ def main():
                 text = f.read()
         middle = middle_line(text, maps.finer) if text else None
         finer = round(maps.voxel_um / a.surface_voxel_um) if a.surface_voxel_um else maps.finer
-        slopes = read_slopes(Volume(density), [Volume(v) for v in across], coarser)
+        slopes = read_slopes(Volume(density), [Volume(v) for v in across], coarser, maps.voxel_um)
     except (ValueError, OSError) as e:
         p.error(str(e))
     windings = number_windings(*slopes, middle, log=print)
@@ -200,7 +201,7 @@ def main():
     starts = [(h + 0.5) / finer - 0.5 for h in a.height] if a.height else np.arange(low, high - a.tall, 0.75 * a.tall)
     for start in starts:
         window = Window(windings, np.arange(start, start + a.tall + 1, EVERY))
-        for number in a.turn or np.arange(INNERMOST, window.most, 5):
+        for number in a.turn or np.arange(INNERMOST, window.most, 3):
             surface = window.surface(number, a.overlap)
             if surface is None:
                 continue

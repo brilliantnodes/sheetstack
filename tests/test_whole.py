@@ -1,12 +1,14 @@
 """From a rough surface to files on disk, on a made-up scroll in which the right answer is known."""
 import json
 import os
+import sys
 
 import numpy as np
 import pytest
 import tifffile
 from made_up import VOXEL_UM, number, rough_surface
 
+from sheetstack import __main__
 from sheetstack.join import read
 from sheetstack.opendata import Addresses
 from sheetstack.pipeline import Maps, run, save
@@ -84,3 +86,12 @@ def test_a_surface_that_cannot_work_is_said_so(scroll, tmp_path, change, words):
     write_tifxyz(str(tmp_path / "rough"), *change(points, mask), (spacing, spacing))
     with pytest.raises(ValueError, match=words):
         run(str(tmp_path / "rough"), Maps.open(Addresses(scroll["prediction"], VOXEL_UM)), str(tmp_path / "out"), log=None)
+
+
+def test_with_new_what_is_there_already_is_left_out(scroll, tmp_path, monkeypatch, capsys):
+    (tmp_path / "done.json").write_text("{}")
+    monkeypatch.setattr(sys, "argv", ["", "rough/done", "rough/missing", str(tmp_path), "--prediction", scroll["prediction"], "--voxel-um", str(VOXEL_UM), "--new"])
+    with pytest.raises(SystemExit) as end:
+        __main__.main()
+    said = capsys.readouterr().err
+    assert end.value.code == 1 and "rough/missing" in said and "rough/done" not in said

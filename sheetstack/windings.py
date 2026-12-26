@@ -12,26 +12,32 @@ does not say which way is out. That is settled first, in planes across the scrol
   3. Without a middle line, many places are tried. The one whose numbers fit best is kept, as long as the middle goes
      through the scroll without leaps.
 
-Then all heights are fitted at once, which carries the numbers through bad places.
+Then the numbers of all heights are found at once. The maps know much better which way the sheets run and lean than how
+many of them there are, and a number should stay on its sheet. So a slope along the sheets, on the way around the scroll or
+upwards, counts ten times as much as one that is not what the density says across them.
 """
 from __future__ import annotations
 
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
+import numba as nb
 import numpy as np
 from scipy.fft import dctn, idctn
 from scipy.ndimage import gaussian_filter, label
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import dijkstra
 
+from .counting import sheets_per_voxel
 from .volume import Volume
 
 CELLS = 250  # about so many cells across the scan
 STEPS = ((0, 1), (1, 0), (1, 1), (1, -1), (1, 2), (2, 1), (1, -2), (2, -1), (1, 3), (3, 1), (1, -3), (3, -1), (2, 3), (3, 2), (2, -3), (3, -2))
 ALONG = 0.05  # going along a sheet costs this share of what going across it costs
-UPRIGHT = 0.1  # how strongly the numbers of neighbouring heights hold together, against the slopes within a plane
+STRICT = 10.0  # so many times as much a slope along the sheets counts
+OUTSIDE = 1e-3  # what a cell without papyrus counts
+CLOSE = 1e-5  # the numbers are found when so little is left to gain, against the sum of all slopes squared
+TAKEN = 0.9  # that much of the slope across the sheets is left, as their directions are never exact; measured in six scrolls
 SMOOTH = 0.05  # of the scroll's radius: the numbers are smoothed this much before signs are read off them
 APART = 12  # cells between the planes in which the signs are settled
 PLACES = 36  # so many places are tried as the middle of a plane
@@ -52,43 +58,76 @@ class Windings:
         return (np.asarray(voxels) + 0.5) / self.cell - 0.5
 
 
-def read_slopes(density: Volume, across: tuple[Volume, Volume], coarser: float) -> tuple[np.ndarray, np.ndarray, float]:
-    """Windings per cell along y and x, up to their common sign [z, y, x], and the voxels of the prediction along a cell.
-    across: x and y of the direction across the sheets, 1 to 255 for -1 to 1; coarser: voxels of the prediction along one
-    of the maps'. The maps are read whole, so give the coarsest copy."""
+@nb.njit(nogil=True, cache=True)
+def _sums(density, x, y, sheets, first, each, cells):
+    """Adds up what the maps say in one block, for every cell of `each` voxels [5, z, y, x]: sheets crossed in the plane, the
+    same times the cosine and the sine of twice their angle, and the products of their lean with their direction. Neither
+    twice an angle nor such a product depends on the sign of a direction. first: place of the block in the first cell."""
+    for i in range(density.shape[0]):
+        for j in range(density.shape[1]):
+            for k in range(density.shape[2]):
+                if density[i, j, k] == 0 or (x[i, j, k] == 0 and y[i, j, k] == 0):
+                    continue
+                a, b = (x[i, j, k] - 128.0) / 127, (y[i, j, k] - 128.0) / 127
+                flat = np.sqrt(a * a + b * b)
+                crossed = sheets[density[i, j, k]]
+                up = crossed * np.sqrt(max(1 - flat * flat, 0.0))
+                a, b = a / max(flat, 1e-6), b / max(flat, 1e-6)
+                p, q, s = (first[0] + i) // each, (first[1] + j) // each, (first[2] + k) // each
+                cells[0, p, q, s] += crossed * flat
+                cells[1, p, q, s] += crossed * flat * (a * a - b * b)
+                cells[2, p, q, s] += crossed * flat * 2 * a * b
+                cells[3, p, q, s] += up * a
+                cells[4, p, q, s] += up * b
+
+
+def read_slopes(density: Volume, across: tuple[Volume, Volume], coarser: float, voxel_um: float) -> tuple[np.ndarray, float]:
+    """Windings per cell along z, y and x, up to their common sign [3, z, y, x], and the voxels of the prediction along a
+    cell. across: x and y of the direction across the sheets, 1 to 255 for -1 to 1. It has the length 1 and points upwards,
+    so what is missing to 1 is its part along z. coarser: voxels of the prediction along one of the maps'; voxel_um: their
+    size. The maps are read whole, so give the coarsest copy."""
     each = max(1, round(density.shape[1] / CELLS))
     shape = density.shape // each
-    sums, lock = np.zeros((3, *shape), np.float32), threading.Lock()
+    sums, lock = np.zeros((5, *shape), np.float32), threading.Lock()
+    sheets = sheets_per_voxel(np.arange(256) / 1000, voxel_um).astype(np.float32)
 
     def add(index):
         block = [v._chunk(index) for v in (density, *across)]
         if any(b is None for b in block):
             return
-        windings, x, y = (b.astype(np.float32) for b in block)
-        known = (x > 0) | (y > 0)
-        x, y = (x - 128) / 127 * known, (y - 128) / 127 * known
-        cell = [(i * c + np.arange(c)) // each for i, c in zip(index, density.chunk)]
-        cut = [np.r_[0, np.flatnonzero(np.diff(c)) + 1] for c in cell]
-        for i, a in enumerate((windings, windings * (x * x - y * y), 2 * windings * x * y)):  # twice the angle has no sign
-            for axis in range(3):
-                a = np.add.reduceat(a, cut[axis], axis=axis)
-            to = tuple(slice(c[0], min(c[-1] + 1, n)) for c, n in zip(cell, shape))
-            if all(s.start < s.stop for s in to):
-                with lock:
-                    sums[i][to] += a[tuple(slice(0, s.stop - s.start) for s in to)]
+        corner = np.array(index) * density.chunk
+        low, high = corner // each, np.minimum((corner + density.chunk - 1) // each + 1, shape)
+        if (low >= high).any():
+            return
+        cells = np.zeros((5, *((corner + density.chunk - 1) // each + 1 - low)))
+        _sums(*block, sheets, corner - low * each, each, cells)
+        with lock:
+            sums[(slice(None), *map(slice, low, high))] += cells[(slice(None), *map(slice, high - low))]
 
-    with ThreadPoolExecutor(8) as pool:
-        list(pool.map(add, np.ndindex(*(-(-density.shape // density.chunk)))))
-    angle, per_cell = np.arctan2(sums[2], sums[1]) / 2, sums[0] / each**3 / 1000 * each * coarser
-    return per_cell * np.sin(angle), per_cell * np.cos(angle), each * coarser
+    list(density.pool.map(add, np.ndindex(*(-(-density.shape // density.chunk)))))
+    angle = np.arctan2(sums[2], sums[1]) / 2
+    x, y = np.cos(angle), np.sin(angle)
+    return np.stack([sums[3] * x + sums[4] * y, sums[0] * y, sums[0] * x]) * (coarser / each**2), each * coarser
+
+
+def frequencies(n: int) -> np.ndarray:
+    """What the second differences of the cosine waves of a transform are, against the waves themselves."""
+    return (2 - 2 * np.cos(np.pi * np.arange(n) / n)).astype(np.float32)
+
+
+def squares(waves: list[np.ndarray]) -> np.ndarray:
+    total = sum(w.reshape([-1 if i == axis else 1 for i in range(len(waves))]) for axis, w in enumerate(waves))
+    total.flat[0] = np.inf  # the mean is free
+    return total
 
 
 class Slopes:
-    """Slopes of the numbers along y and x, up to their common sign, in one plane [y, x] or in all of them [z, y, x]."""
+    """Slopes of the numbers along y and x, up to their common sign, in one plane [y, x], or in all of them [z, y, x] and
+    along z too."""
 
-    def __init__(self, y: np.ndarray, x: np.ndarray, radius: float):
-        self.y, self.x, self.radius = y, x, radius
-        self.waves = [(2 - 2 * np.cos(np.pi * np.arange(n) / n)).astype(np.float32) for n in y.shape]
+    def __init__(self, y: np.ndarray, x: np.ndarray, radius: float, z: np.ndarray | None = None):
+        self.y, self.x, self.z, self.radius = y, x, z, radius
+        self.waves = [frequencies(n) for n in y.shape]
 
     def outwards(self, numbers: np.ndarray) -> np.ndarray:
         """The signs with which the slopes point to where the numbers grow."""
@@ -105,13 +144,13 @@ class Slopes:
         a = (a[..., 1:] + a[..., :-1]) / 2
         flow[..., :-1] += a
         flow[..., 1:] -= a
+        if self.z is not None:
+            a = signs * self.z
+            a = (a[1:] + a[:-1]) / 2
+            flow[:-1] += a
+            flow[1:] -= a
         waves = dctn(flow, norm="ortho", overwrite_x=True)
-        *up, y, x = self.waves
-        square = y[:, None] + x
-        if up:
-            square = UPRIGHT * up[0][:, None, None] + square
-        square.flat[0] = np.inf
-        waves /= -square
+        waves /= -squares(self.waves)
         if smooth:
             for axis, w in enumerate(self.waves):
                 waves *= np.exp(-0.5 * smooth**2 * w).reshape([-1 if i == axis else 1 for i in range(waves.ndim)])
@@ -125,6 +164,77 @@ class Slopes:
         found = self.solve(signs)
         off = (np.gradient(found, axis=-2) - signs * self.y) ** 2 + (np.gradient(found, axis=-1) - signs * self.x) ** 2
         return found, 1 - off.sum((-2, -1), dtype=float) / np.maximum((self.y**2 + self.x**2).sum((-2, -1), dtype=float), 1e-9)
+
+
+@nb.njit(parallel=True, cache=True)
+def _pull(numbers, out, across, asked, strict, share):
+    """How the sum of squares changes with the number of every cell. across: the direction in which the numbers grow [3, z,
+    y, x]; asked: how much they should grow, times share, 0 where there is no papyrus; strict: what a slope along the sheets
+    counts."""
+    depth, height, width = numbers.shape
+    out[:] = 0
+    for turn in range(3):  # planes three apart do not pull at the same cells
+        for third in nb.prange(depth // 3 + 1):
+            z = 1 + turn + 3 * third
+            if z > depth - 2:
+                continue
+            for y in range(1, height - 1):
+                for x in range(1, width - 1):
+                    weight = 1.0 if asked[z, y, x] > 0 else OUTSIDE
+                    more = weight * (strict[z, y, x] - 1)
+                    here = numbers[z, y, x]
+                    a, b, c = across[0, z, y, x], across[1, z, y, x], across[2, z, y, x]
+                    up, down = numbers[z + 1, y, x] - here, here - numbers[z - 1, y, x]
+                    south, north = numbers[z, y + 1, x] - here, here - numbers[z, y - 1, x]
+                    east, west = numbers[z, y, x + 1] - here, here - numbers[z, y, x - 1]
+                    grows = (a * (up + down) + b * (south + north) + c * (east + west)) / 2
+                    rest = more * grows + weight * share * asked[z, y, x]
+                    k, q = weight + more * (1 - a * a), more * a * a * (up + down) / 2 - a * rest
+                    out[z + 1, y, x] += (k * up + q) / 2
+                    out[z - 1, y, x] -= (k * down + q) / 2
+                    middle = k * (down - up)
+                    k, q = weight + more * (1 - b * b), more * b * b * (south + north) / 2 - b * rest
+                    out[z, y + 1, x] += (k * south + q) / 2
+                    out[z, y - 1, x] -= (k * north + q) / 2
+                    middle += k * (north - south)
+                    k, q = weight + more * (1 - c * c), more * c * c * (east + west) / 2 - c * rest
+                    out[z, y, x + 1] += (k * east + q) / 2
+                    out[z, y, x - 1] -= (k * west + q) / 2
+                    out[z, y, x] += (middle + k * (west - east)) / 2
+
+
+def along_sheets(numbers: np.ndarray, slopes: np.ndarray, strict: np.ndarray, rounds: int = 30) -> np.ndarray:
+    """The numbers that change least along the sheets and grow across them as the slopes say [3, z, y, x], begun with others.
+    Conjugate gradients; were all cells alike, cosine transforms would give the answer at once, so they show the way."""
+    asked = np.sqrt((slopes**2).sum(0))
+    across = slopes / np.maximum(asked, 1e-9)
+    papyrus = asked > 0
+    even = squares([frequencies(n) for n in asked.shape]) * float(papyrus.mean() * (1 + 2 * strict[papyrus].mean()) / 3)
+    cores = nb.get_num_threads()
+    guess = lambda a: idctn(dctn(a, norm="ortho", workers=cores) / even, norm="ortho", workers=cores)
+    numbers, pull = numbers.copy(), np.empty_like(numbers)
+    _pull(numbers, pull, across, asked, strict, 1.0)
+    left = -pull
+    way = guess(left)
+    gain, enough = float(np.vdot(left, way)), CLOSE * float(np.vdot(asked, asked))
+    for _ in range(rounds):
+        _pull(way, pull, across, asked, strict, 0.0)
+        far = np.float32(gain / float(np.vdot(way, pull)))
+        numbers += far * way
+        left -= far * pull
+        step = guess(left)
+        before, gain = gain, float(np.vdot(left, step))
+        if gain < enough:
+            break
+        way = step + np.float32(gain / before) * way
+    return numbers
+
+
+def in_order(y: np.ndarray, x: np.ndarray) -> np.ndarray:
+    """How well the directions of neighbouring cells agree, 0 to 1."""
+    size = np.maximum(np.hypot(y, x), 1e-9)
+    around = [gaussian_filter(a, 1) for a in ((x * x - y * y) / size, 2 * x * y / size, size)]
+    return np.hypot(*around[:2]) / np.maximum(around[2], 1e-6)
 
 
 class Plane:
@@ -199,9 +309,10 @@ def without_leaps(planes: list[list[tuple]], heights: np.ndarray) -> list[tuple]
     return [plane[i] for plane, i in zip(planes, chosen[::-1])]
 
 
-def number_windings(y: np.ndarray, x: np.ndarray, cell: float, middle: np.ndarray | None = None, log=None) -> Windings:
-    """y, x: slopes in windings per cell, up to their common sign (see `read_slopes`); middle: z, y, x of points on the middle
-    line of the scroll, in voxels, from low to high, if it is known."""
+def number_windings(slopes: np.ndarray, cell: float, middle: np.ndarray | None = None, log=None) -> Windings:
+    """slopes: windings per cell along z, y and x, up to their common sign (see `read_slopes`); middle: z, y, x of points on
+    the middle line of the scroll, in voxels, from low to high, if it is known."""
+    up, y, x = slopes
     papyrus = np.hypot(y, x) > 0
     share = papyrus.mean((1, 2))
     live = np.flatnonzero(share > 0.1 * np.median(share[share > 0]))
@@ -220,21 +331,12 @@ def number_windings(y: np.ndarray, x: np.ndarray, cell: float, middle: np.ndarra
         i = int(np.clip(np.searchsorted(heights, z) - 1, 0, len(heights) - 2))
         f = np.clip((z - heights[i]) / (heights[i + 1] - heights[i]), 0, 1)
         rough[z] = (1 - f) * chosen[i][1] + f * chosen[i + 1][1]
-    numbers, fit = Slopes(y, x, np.median([radius(p) for p in papyrus[live]])).numbers(gaussian_filter(rough, (3, 1, 1)))
-    for z in range(1, len(numbers)):
-        numbers[z] += further(numbers[z - 1], numbers[z], papyrus[z - 1] & papyrus[z])
+    fitted = Slopes(y, x, np.median([radius(p) for p in papyrus[live]]), up)
+    numbers, fit = fitted.numbers(gaussian_filter(rough, (3, 1, 1)))
+    strict = 1 + (STRICT - 1) * in_order(y, x) ** 4  # where sheets are in disorder, nobody knows what is along them
+    around = tuple(slice(max(k[0] - 4, 0), k[-1] + 5) for k in (np.flatnonzero(papyrus.any(a)) for a in ((1, 2), (0, 2), (0, 1))))
+    for _ in range(2):
+        signs = fitted.outwards(gaussian_filter(numbers, 1))[around]
+        numbers[around] = along_sheets(numbers[around], signs * slopes[(slice(None), *around)], strict[around])
+    numbers /= TAKEN
     return Windings(numbers - np.median([numbers[z][lowest(numbers[z], papyrus[z])] for z in live]), papyrus, fit, cell)
-
-
-def further(before: np.ndarray, numbers: np.ndarray, where: np.ndarray) -> float:
-    """What the numbers of a plane lack against those of the plane before. A sheet keeps its number from height to height,
-    but the whole scroll may lean, which moves all of them to the side."""
-    if where.sum() < 10:
-        return 0.0
-    lean = np.stack([np.gradient(numbers, axis=0)[where], np.gradient(numbers, axis=1)[where], np.ones(where.sum())], -1)
-    lack = (before - numbers)[where]
-    weight = np.ones(len(lack))
-    for _ in range(3):
-        found = np.linalg.lstsq(lean * weight[:, None], lack * weight, rcond=None)[0]
-        weight = 1 / (1 + ((lack - lean @ found) / 0.2) ** 2)
-    return float(found[2])

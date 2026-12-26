@@ -22,6 +22,11 @@ USUAL = 0.92  # the usual distance is a little less than the mean one, which the
 SPREAD = np.array([[0.066, 0.025], [0.025, 0.058]])  # covariance of the logarithms of distance and summed density
 
 
+def sheets_per_voxel(density, voxel_um: float):
+    """How many sheets one really crosses per voxel, where the density map counts so many windings."""
+    return density / (LOOSE**4 + (PRESSED_UM / voxel_um * density) ** 4) ** 0.25
+
+
 @nb.njit(parallel=True, cache=True)
 def _at(sums, height):
     """Values of the sums at heights counted from the middle layer (linear)."""
