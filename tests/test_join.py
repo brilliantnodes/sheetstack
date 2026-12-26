@@ -8,7 +8,7 @@ import tifffile
 from made_up import VOXEL_UM, number, rough_surface
 from test_turns import CLOSE, Spiral, stacks
 
-from sheetstack import join
+from sheetstack import join, opendata
 from sheetstack.join import cuts, laid_out, pages, read, save
 from sheetstack.opendata import BUCKET, Addresses
 from sheetstack.pipeline import Maps, run
@@ -175,7 +175,7 @@ def test_the_catalogue_is_asked_which_way_the_scroll_winds(tmp_path, monkeypatch
 
     given = []
     (tmp_path / "a.json").write_text(json.dumps({"voxel_um": VOXEL_UM, "maps": {"scan": f"{BUCKET}PHerc0001/volumes/20260101000000-{VOXEL_UM}um-masked.zarr/0"}}))
-    monkeypatch.setattr(join, "facts", facts if catalogue else lambda *_: {}["not in there"])
+    monkeypatch.setattr(opendata, "facts", facts if catalogue else lambda *_: {}["not in there"])
     monkeypatch.setattr(join, "read", lambda *_: stacks(Spiral(), ONE_SIDE))
     monkeypatch.setattr(join, "pages", lambda *a: given.append(a[-1]) or [])
     monkeypatch.setattr(sys, "argv", ["", str(tmp_path), str(tmp_path / "pages"), "--no-flat", *(("--outwards", option) if option else ())])
