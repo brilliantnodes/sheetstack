@@ -2,7 +2,7 @@
 
 Right places can be told from wrong ones: by how well the prediction and the phase map show the sheet in and around a
 cell, and by how well it keeps to the steps that were measured from cell to cell. These signs are weighed as learned on 25
-surfaces of four scrolls (see README) and give the chance that a cell is on the right sheet: the one most of its
+surfaces of four scrolls (see docs/tests.md) and give the chance that a cell is on the right sheet: the one most of its
 surroundings are on, and exactly one sheet further than the sheet before. Places whose chance, averaged over the cells
 next to them, is below a level are cut, and so are those where the surface is torn or folded over, and those that have no
 fibres: around a scroll, predictions and maps take the wall of its container for a sheet. Small holes that this leaves

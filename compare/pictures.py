@@ -6,7 +6,7 @@ Left: one plane of the scan (constant z) with the surfaces drawn in. Right: the 
 mean of seven layers of the scan; the line shows where the plane on the left cuts it. Where a surface stays on one sheet
 the fibres run on, where it slips to the next one they break off.
 Upper row: the single surface, in the colour of that sheet of the stack it is on, white where it is on none of them.
-Lower row: the stack, and its middle sheet seen flat.
+Lower row: the stack, and its middle sheet seen flat; what sheetstack does not call certain is darker, and its line thin.
 """
 from __future__ import annotations
 
@@ -30,24 +30,30 @@ STACK = ("m2", "m1", "0", "p1", "p2")
 COLOURS = [(95, 150, 255), (60, 220, 200), (255, 214, 64), (255, 128, 64), (232, 96, 200)]
 WHITE = (255, 255, 255)
 ON = 5.0  # voxels: this near to a sheet a surface is on it
+UNSURE = 0.45  # brightness of what is not certain
 
 
-def read(folder: str, finer: int) -> tuple[np.ndarray, np.ndarray, float]:
+def read(folder: str, finer: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """Points, where there are any, where they are certain (everywhere, if nothing else is said), and their spacing."""
     points = np.stack([tifffile.imread(os.path.join(folder, f"{a}.tif")).astype(np.float64) for a in "zyx"], -1)
-    return (points + 0.5) / finer - 0.5, (points > 0).all(-1), read_tifxyz(folder, finer)[2][0]
+    there, mask = (points > 0).all(-1), os.path.join(folder, "mask.tif")
+    certain = tifffile.imread(mask) > 0 if os.path.exists(mask) else there
+    return (points + 0.5) / finer - 0.5, there, certain, read_tifxyz(folder, finer)[2][0]
 
 
-def window(points, mask, spacing, centre, size, zoom):
-    """A part of a surface with a point for every pixel. centre: row, column; size: height and width in voxels."""
+def window(points, mask, certain, spacing, centre, size, zoom):
+    """A part of a surface with a point for every pixel, where there is any, and where it is certain. centre: row, column;
+    size: height and width in voxels."""
     r, c = (m + (np.arange(int(s * zoom)) - s * zoom / 2) / zoom / spacing for m, s in zip(centre, size))
     r, c = np.meshgrid(r, c, indexing="ij")
     at = lambda a: map_coordinates(a, [r, c], order=1, mode="nearest")
     inside = (r >= 0) & (r <= mask.shape[0] - 1) & (c >= 0) & (c <= mask.shape[1] - 1)
-    return np.stack([at(points[..., k]) for k in range(3)], -1), inside & (at(mask.astype(np.float32)) > 0.99)
+    return np.stack([at(points[..., k]) for k in range(3)], -1), inside & (at(mask.astype(np.float32)) > 0.99), at(certain.astype(np.float32)) > 0.5
 
 
-def cut(points, mask, z) -> list[tuple[float, float, float, float]]:
-    """Where a window meets the plane at height z, column by column, nearest to the middle row -> column, row, y, x."""
+def cut(points, mask, certain, z) -> list[tuple[float, float, float, float, bool]]:
+    """Where a window meets the plane at height z, column by column, nearest to the middle row -> column, row, y, x, and
+    whether it is certain there."""
     d = np.where(mask, points[..., 0] - z, np.nan)
     hit = np.isfinite(d[:-1]) & np.isfinite(d[1:]) & (np.sign(d[:-1]) != np.sign(d[1:]))
     out = []
@@ -55,7 +61,7 @@ def cut(points, mask, z) -> list[tuple[float, float, float, float]]:
         rows = np.flatnonzero(hit[:, x])
         r = rows[np.argmin(np.abs(rows - len(points) / 2))]
         f = d[r, x] / (d[r, x] - d[r + 1, x])
-        out.append((x, r + f, *(points[r, x, 1:] * (1 - f) + points[r + 1, x, 1:] * f)))
+        out.append((x, r + f, *(points[r, x, 1:] * (1 - f) + points[r + 1, x, 1:] * f), bool(certain[r, x])))
     return out
 
 
@@ -64,13 +70,13 @@ def grey(a: np.ndarray, low=1, high=99.7) -> np.ndarray:
     return np.clip((a - p) / max(q - p, 1) * 255, 0, 255).astype(np.uint8)
 
 
-def flat(scan, points, mask, zoom) -> Image.Image:
+def flat(scan, points, mask, certain, zoom) -> Image.Image:
     n, out = normals(points, 20 * zoom), np.zeros(mask.shape)
     for k in range(0, len(mask), 64):
         m = mask[k : k + 64]
         if m.any():
             out[k : k + 64][m] = scan.smooth_layers(points[k : k + 64][m], n[k : k + 64][m], 3).mean(0) + 1
-    return Image.fromarray(grey(out)).convert("RGB")
+    return Image.fromarray((grey(out) * np.where(certain, 1, UNSURE)).astype(np.uint8)).convert("RGB")
 
 
 def main():
@@ -86,7 +92,7 @@ def main():
     p.add_argument("--zoom", type=float, default=1.0, help="pixels per voxel in the flat view")
     p.add_argument("--scan", help="number of the scan, if the scroll has several")
     p.add_argument("--surface-voxel-um", type=float, help="voxel size of the grid the surfaces are drawn on (default: that of the scan)")
-    p.add_argument("--names", nargs=2, default=("nearest predicted sheet (the usual step)", "sheetstack: the middle one of five sheets"))
+    p.add_argument("--names", nargs=2, default=("nearest predicted sheet (the usual step)", "sheetstack, from the same rough surface: five sheets, and the middle one seen flat. Thin or dark: not certain"))
     a = p.parse_args()
     maps = find(a.scroll, a.scan)
     finer = round(maps.voxel_um / a.surface_voxel_um) if a.surface_voxel_um else maps.finer
@@ -96,15 +102,19 @@ def main():
     # the same place on the single surface
     d = np.where(single[1], np.linalg.norm(single[0] - place, axis=-1), np.inf)
     there = np.unravel_index(d.argmin(), d.shape)
+    single = (*single[:2], single[1], single[3])  # it says nothing about what is certain
     views = [window(*single, there, a.size, a.zoom), window(*middle, (a.row, a.column), a.size, a.zoom)]
     z = round(place[0])
     lines = [cut(*v, z) for v in views]
+    if not all(lines):
+        p.error("one of the two surfaces does not go through this plane here; choose another --row and --column")
     others = [cut(*window(*s, (a.row, a.column), a.size, a.zoom), z) for s in sheets]
     # which sheet is the single surface on?
     fine = [window(*s, (a.row, a.column), (a.size[0] * 1.3, a.size[1] * 1.3), 0.25) for s in sheets]
-    trees = [cKDTree(q[m]) for q, m in fine]
+    trees = [cKDTree(q[m]) for q, m, _ in fine]
     on = lambda q: (lambda d: np.where(d.min(0) < ON, d.argmin(0), -1))(np.stack([t.query(q)[0] for t in trees]))
-    number = on(np.array([(z, y, x) for _, _, y, x in lines[0]]))
+    number = on(np.array([(z, y, x) for _, _, y, x, _ in lines[0]]))
+    thick = lambda line: [3 if sure else 1 for *_, sure in line]
     colour = [WHITE if k < 0 else COLOURS[k] for k in number]
 
     scan = Volume(re.sub(r"\d+$", lambda m: str(int(m[0]) - 2), maps.scan))  # the copy with voxels as large as those of the prediction
@@ -114,22 +124,22 @@ def main():
     q = np.stack([np.full(grid[0].size, float(z)), y0 + grid[0].ravel(), x0 + grid[1].ravel()], -1)
     plane = Image.fromarray(grey(scan.smooth_layers(q, np.tile([1.0, 0, 0], (len(q), 1)), 0)[0].reshape(grid[0].shape) + 1.0)).convert("RGB")
 
-    def draw(image, places, colours, width):
+    def draw(image, places, colours, widths):
         pen = ImageDraw.Draw(image)
-        for (p0, p1), k in zip(zip(places[:-1], places[1:]), colours):
+        for p0, p1, k, w in zip(places[:-1], places[1:], colours, widths):
             if max(abs(p0[0] - p1[0]), abs(p0[1] - p1[1])) < 25:
-                pen.line([p0, p1], fill=k, width=width)
+                pen.line([p0, p1], fill=k, width=w)
 
     scale = height / a.across
-    across = lambda line: [((x - x0) * scale, (y - y0) * scale) for _, _, y, x in line]
-    along = lambda line: [(c, r) for c, r, _, _ in line]
+    across = lambda line: [((x - x0) * scale, (y - y0) * scale) for _, _, y, x, _ in line]
+    along = lambda line: [(c, r) for c, r, *_ in line]
     upper, lower = plane.copy(), plane.copy()
-    draw(upper, across(lines[0]), colour, 3)
+    draw(upper, across(lines[0]), colour, thick(lines[0]))
     for line, k in zip(others, COLOURS):
-        draw(lower, across(line), [k] * len(line), 3)
+        draw(lower, across(line), [k] * len(line), thick(line))
     right = [flat(scan, *v, a.zoom) for v in views]
-    draw(right[0], along(lines[0]), colour, 3)
-    draw(right[1], along(lines[1]), [COLOURS[2]] * len(lines[1]), 3)
+    draw(right[0], along(lines[0]), colour, thick(lines[0]))
+    draw(right[1], along(lines[1]), [COLOURS[2]] * len(lines[1]), thick(lines[1]))
 
     gap, head = 8, 30
     out = Image.new("RGB", (plane.width + gap + right[0].width, 2 * (height + head) + gap), "white")

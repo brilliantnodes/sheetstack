@@ -275,9 +275,8 @@ def group(sheets: list[Sheet], meetings: list[Meeting]) -> tuple[Grouping, dict]
         return pages, places
     surface, number, part, size = np.array([k[:4] for k in known], int).T
     middle = np.array([k[4:] for k in known])
-    i, j = np.triu_indices(len(known), 1)
-    k = surface[i] == surface[j]
-    i, j = i[k], j[k]
+    first = np.r_[np.flatnonzero(np.diff(surface, prepend=-1)), len(surface)]  # all pairs of parts of one stack
+    i, j = np.concatenate([a + np.stack(np.triu_indices(b - a, 1)) for a, b in zip(first, first[1:])], 1)
     changed = True
     while changed:
         changed, found = False, []
@@ -502,6 +501,8 @@ def main():
     least = a.least / (um * 1e-4) ** 2 / np.prod(sheets[0].spacing)
     for number, page in enumerate(pages(sheets, least, print), 1):
         meta = save(page, os.path.join(a.out, f"page{number:03d}"), um, maps, report.get("finer", 1))
+        if maps:
+            maps.forget()
         high, wide = (n * s * um / 1e4 for n, s in zip(page.mask.shape, page.pieces[0].spacing))
         print(f"{meta['name']}: {high:.1f} x {wide:.1f} cm, {meta['certain_cm2']:.2f} of {meta['area_cm2']:.2f} cm2 certain, from {', '.join(meta['pieces'])}", flush=True)
 

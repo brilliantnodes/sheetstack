@@ -40,6 +40,22 @@ def test_volume_between_voxels(tmp_path):
     assert np.abs(found - want).max() < 1.2
 
 
+def test_what_a_volume_forgot_or_could_not_fetch_is_fetched_again(tmp_path, monkeypatch):
+    a = np.random.default_rng(2).integers(1, 255, (90, 90, 90), np.uint8)
+    points, normal = np.random.default_rng(3).uniform(10, 80, (300, 3)), np.tile([1.0, 0.0, 0.0], (300, 1))
+    volume = Volume(write_zarr(str(tmp_path / "a"), a, 32))
+    with monkeypatch.context() as m:
+        m.setattr(volume, "_chunk", lambda index: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            volume.layers(points, normal, 2)
+    found = volume.layers(points, normal, 2)
+    assert (found > 0).all()
+    volume.forget(volume.data.nbytes)
+    assert len(volume.data)
+    volume.forget(0)
+    assert not len(volume.data) and (volume.layers(points, normal, 2) == found).all()
+
+
 def test_a_missing_volume_is_said_so(tmp_path):
     with pytest.raises(FileNotFoundError, match="no Zarr v2 array"):
         Volume(str(tmp_path / "nothing"))

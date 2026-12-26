@@ -2,10 +2,11 @@
 
     python compare/across.py PHerc0332 pages/PHerc0332 all.jpg --height 4000
     python compare/across.py PHerc0332 pages/PHerc0332/page001 one.jpg
+    python compare/across.py PHerc0332 rough/PHerc0332 rough.jpg --names
 
-With a folder of pages every page gets a colour of its own, bright where it is certain. With a single page the colour
-changes from its beginning to its end, so that one can follow it round the scroll; below, the same page is seen flat, cut
-into strips, with the same colours along their upper edge.
+With a folder of pages, or of any other surfaces, each gets a colour of its own, bright where it is certain. With a single
+page the colour changes from its beginning to its end, so that one can follow it round the scroll; below, the same page is
+seen flat, cut into strips, with the same colours along their upper edge.
 """
 from __future__ import annotations
 
@@ -39,6 +40,14 @@ def crossing(points: np.ndarray, mask: np.ndarray, certain: np.ndarray, z: float
         y, x = points[row, column, 1:] * (1 - f) + points[row + 1, column, 1:] * f
         out.append((int(column), y, x, bool(certain[row, column] or certain[row + 1, column])))
     return out
+
+
+def read(folder: str, finer: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Points in voxels of the surface prediction, where there are any, and where they are certain: everywhere, if nothing
+    else is said."""
+    points = np.stack([tifffile.imread(os.path.join(folder, f"{k}.tif")).astype(np.float64) for k in "zyx"], -1)
+    there, mask = (points > 0).all(-1), os.path.join(folder, "mask.tif")
+    return (points + 0.5) / finer - 0.5, there, tifffile.imread(mask) > 0 if os.path.exists(mask) else there
 
 
 def colour(share: float, light: float = 1.0) -> tuple[int, int, int]:
@@ -84,6 +93,7 @@ def main():
     p.add_argument("--box", type=float, nargs=4, metavar=("Y0", "Y1", "X0", "X1"), help="part of the plane, in voxels (default: all that the pages reach)")
     p.add_argument("--width", type=int, default=2000, help="of the picture, in pixels")
     p.add_argument("--line", type=int, default=3, help="width of the lines, in pixels")
+    p.add_argument("--names", action="store_true", help="write the last part of its name next to every line")
     p.add_argument("--scan", help="number of the scan, if the scroll has several")
     p.add_argument("--surface-voxel-um", type=float, help="voxel size of the grid the pages are drawn on (default: that of the scan)")
     a = p.parse_args()
@@ -91,10 +101,7 @@ def main():
     finer = round(maps.voxel_um / a.surface_voxel_um) if a.surface_voxel_um else maps.finer
     single = os.path.exists(os.path.join(a.pages, "x.tif"))
     folders = [a.pages] if single else sorted(os.path.join(a.pages, f) for f in os.listdir(a.pages) if os.path.exists(os.path.join(a.pages, f, "x.tif")))
-    found = []
-    for folder in folders:
-        points = np.stack([tifffile.imread(os.path.join(folder, f"{k}.tif")).astype(np.float64) for k in "zyx"], -1)
-        found.append(((points + 0.5) / finer - 0.5, (points > 0).all(-1), tifffile.imread(os.path.join(folder, "mask.tif")) > 0))
+    found = [read(folder, finer) for folder in folders]
     z = a.height if a.height is not None else float(np.median(np.concatenate([q[c][:, 0] for q, _, c in found])))
     lines = [(k, q.shape[1], crossing(q, m, c, z)) for k, (q, m, c) in enumerate(found)]
     at = np.array([(y, x) for _, _, line in lines for _, y, x, _ in line])
@@ -102,12 +109,22 @@ def main():
         p.error("no page reaches this height")
     box = a.box or (at[:, 0].min() - 60, at[:, 0].max() + 60, at[:, 1].min() - 60, at[:, 1].max() + 60)
     out = plane(maps, z, box, a.width)
-    pen, scale = ImageDraw.Draw(out), a.width / (box[3] - box[2])
+    pen, scale, names = ImageDraw.Draw(out), a.width / (box[3] - box[2]), []
     for number, columns, line in lines:
         for (c0, ya, xa, sure_a), (c1, yb, xb, sure_b) in zip(line[:-1], line[1:]):
             if c1 - c0 <= 2 and np.hypot(yb - ya, xb - xa) < 60:
                 ends = [((xa - box[2]) * scale, (ya - box[0]) * scale), ((xb - box[2]) * scale, (yb - box[0]) * scale)]
                 pen.line(ends, fill=colour(0.85 * c0 / columns if single else number * GOLDEN, 1.0 if sure_a and sure_b else UNSURE), width=a.line)
+        if a.names and line:
+            name = os.path.basename(os.path.normpath(folders[number])).split("_")[-1]
+            wide = pen.textlength(name, font_size=24)
+            for _, y, x, _ in [*line[::10], line[0]]:  # as near to the beginning of its line as the other names allow
+                left = min(max((x - box[2]) * scale + 8, 4), out.width - wide - 6)
+                top = min(max((y - box[0]) * scale - 12, 4), out.height - 32)
+                if all(abs(top - t) > 30 or left > l + w + 8 or l > left + wide + 8 for l, t, w in names):
+                    break
+            names.append((left, top, wide))
+            pen.text((left, top), name, fill=(255, 255, 255), font_size=24, stroke_width=3, stroke_fill=(0, 0, 0))
     if single and os.path.exists(os.path.join(folders[0], "flat.jpg")):
         below = strips(folders[0], read_tifxyz(folders[0], finer)[2][1], found[0][0].shape[1], int(np.flatnonzero(found[0][1].any(0))[0]), a.width)
         whole = Image.new("RGB", (a.width, out.height + sum(s.height + 8 for s in below)), "white")

@@ -42,6 +42,12 @@ class Maps:
         """How many voxels of the prediction one voxel of another volume covers along each side: a power of two."""
         return int(2 ** np.round(np.log2(self.prediction.shape[0] / volume.shape[0])))
 
+    def forget(self) -> None:
+        """What earlier surfaces left in memory helps the next one if it lies close by. But it must not pile up."""
+        for volume in (self.prediction, self.scan, self.phase, self.density):
+            if volume is not None:
+                volume.forget()
+
 
 @dataclass
 class Result:
@@ -186,6 +192,7 @@ def save(result: Result, folder: str, name: str, every: tuple[float, float], tit
 def run(surface: str, maps: Maps, folder: str, count: int = 5, every: float | None = None, level: float = LEVEL, log=print) -> tuple[Result, dict]:
     """The whole way for one tifxyz folder. The sheets get a point every so many voxels, as many as the surface has."""
     start = time.time()
+    maps.forget()
     points, mask, spacing = read_tifxyz(surface, maps.finer)
     every = (every / maps.finer,) * 2 if every else spacing
     points, mask = refine(points, mask, spacing)

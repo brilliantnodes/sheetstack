@@ -2,7 +2,8 @@
 
 A scroll scan has more than a million million voxels, a surface needs a few hundred megabytes of them. `Volume` fetches
 the chunks around given points, keeps them in memory in blocks, and looks values up along the normals. A yes/no volume (a
-surface prediction) is kept as single bits, so that the surroundings of a whole winding fit easily.
+surface prediction) is kept as single bits, so that the surroundings of a whole winding fit easily. What is in memory
+stays there for the next surface nearby, until somebody calls `forget`.
 """
 from __future__ import annotations
 
@@ -151,7 +152,17 @@ class Volume:
                     with self.lock:
                         self.data[first + i][to[:2]] |= np.packbits(whole, axis=2, bitorder="little")
 
-        list(self.pool.map(load, jobs.items()))
+        try:
+            list(self.pool.map(load, jobs.items()))
+        except BaseException:  # whoever asks again must not take these blocks for empty ones
+            self.places[tuple(blocks.T)] = -1
+            raise
+
+    def forget(self, most: float = 1e9) -> None:
+        """Give back the memory of all blocks if they take up more than so many bytes."""
+        if self.data.nbytes > most:
+            self.places[:] = -1
+            self.data, self.used = np.zeros((0, *self.data.shape[1:]), np.uint8), 0
 
     def layers(self, points: np.ndarray, normals: np.ndarray, reach: int) -> np.ndarray:
         """Values of the nearest voxels at points + j * normals, j = -reach..reach -> [2 reach + 1, points], bytes."""
