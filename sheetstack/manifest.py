@@ -59,6 +59,11 @@ def counted(density: Volume, voxel_um: float) -> float:
     return float((often * sheets_per_voxel(shown, voxel_um)).sum() / (often * shown).sum())
 
 
+def coarse_copy(levels: list[int], cell: float) -> int:
+    """The coarsest copy of a scan of which whole voxels make up a cell. cell: voxels of the full scan along it."""
+    return max(n for n in levels if cell % 2**n == 0)
+
+
 def settings(whole: Outline, finer: int, share: float) -> dict:
     """Where a first fit has to differ from the defaults, which were made for Scroll 1. share: see `counted`."""
     return {
@@ -95,7 +100,7 @@ def write(out: str, maps: Addresses, sense: str | None) -> Outline | None:
     print(f"numbering all windings of {scroll}, which takes a few minutes", flush=True)
     windings = number_scroll(scroll, maps)
     levels = [int(name) for name in inside(folder + "/") if name.isdigit()]
-    level = max(n for n in levels if 2**n <= windings.cell * maps.finer)  # the coarsest copy with voxels no larger than the cells
+    level = coarse_copy(levels, windings.cell * maps.finer)
     whole = outline(windings, scanned(Volume(f"{BUCKET}{folder}/{level}"), 2**level / maps.finer, windings))
     write_tifxyz(os.path.join(out, "outer_shell"), whole.shell, whole.there, (EVERY, EVERY), maps.voxel_um, turn=whole.count)
 

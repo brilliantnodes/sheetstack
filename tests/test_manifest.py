@@ -10,7 +10,10 @@ from made_up import places, write_zarr
 from test_start import COARSER, VOXEL_UM, exact, maps, middle, number  # noqa: F401
 
 from sheetstack import manifest, opendata
+from sheetstack.outline import scanned
 from sheetstack.surface import read_tifxyz
+from sheetstack.volume import Volume
+from sheetstack.windings import Windings
 
 SCAN = "20250101000000"
 
@@ -72,6 +75,21 @@ def test_all_a_fit_is_told_about_a_scroll(bucket, tmp_path, monkeypatch, capsys,
     assert '"model_flow_bounds_radius": ' in script and "las_$map.ome.zarr/3" in script and "--scale-factor 1 " in script
     assert float(re.search(r'"dense_grad_mag_factor": ([\d.]+)', script)[1]) == pytest.approx(0.25 / 1.08, rel=0.02)  # what this map counts for a winding
     assert subprocess.run(["sh", "-n", str(out / "fit.sh")]).returncode == 0
+
+
+@pytest.mark.parametrize("cell, level", ((32, 5), (48, 4), (96, 5), (128, 5), (8, 3)))
+def test_whole_voxels_of_the_scan_make_up_a_cell(cell, level):
+    assert manifest.coarse_copy([0, 1, 2, 3, 4, 5], cell) == level
+
+
+@pytest.mark.parametrize("each", (2, 3))
+def test_the_cells_of_the_scroll(tmp_path, each):
+    """A cell may lie in two blocks of the scan, or in eight."""
+    at = places((48, 72, 72))
+    scan = np.where(np.hypot(*np.moveaxis(at[..., 1:] - 35, -1, 0)) < 20 + 0.2 * at[..., 0], 90, 0).astype(np.uint8)
+    cells = scan.reshape([k for n in scan.shape for k in (n // each, each)])
+    windings = Windings(np.zeros(cells.shape[::2]), np.ones(cells.shape[::2], bool), np.ones(len(cells)), 4.0 * each)
+    assert (scanned(Volume(write_zarr(str(tmp_path / "scan"), scan, 32)), 4.0, windings) == ((cells > 0).mean((1, 3, 5)) > 0.5)).all()
 
 
 def test_own_maps_are_left_alone(tmp_path, capsys):

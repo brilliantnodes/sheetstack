@@ -3,6 +3,7 @@ windings lie between them. The spiral fit cannot do without the first, and has t
 from __future__ import annotations
 
 from dataclasses import dataclass
+from threading import Lock
 
 import numpy as np
 from scipy.ndimage import binary_fill_holes, distance_transform_edt, gaussian_filter, gaussian_filter1d, median_filter
@@ -31,20 +32,22 @@ def scanned(scan: Volume, coarser: float, windings: Windings) -> np.ndarray:
     """The cells that belong to the scroll: around it the public scans are 0. coarser: voxels of the prediction along one of
     the scan's. The scan is read whole, so give a coarse copy."""
     each = max(1, round(windings.cell / coarser))
-    inside = np.zeros(windings.numbers.shape, bool)
+    filled, lock = np.zeros(windings.numbers.shape, np.int32), Lock()  # voxels of the scan that are not 0, in every cell
 
     def look(index):
         block = scan._chunk(index)
         if block is not None:
-            corner = np.array(index) * scan.chunk // each
-            part = block[tuple(slice(n // each * each) for n in block.shape)] > 0
-            part = part.reshape([k for n in part.shape for k in (n // each, each)]).mean((1, 3, 5)) > 0.5
-            place = tuple(slice(c, c + n) for c, n in zip(corner, part.shape))
-            view = inside[place]
-            view |= part[tuple(map(slice, view.shape))]
+            part, place = (block > 0).astype(np.int32), []
+            for axis, n in enumerate(block.shape):  # a cell may lie in two blocks
+                cell = (index[axis] * scan.chunk[axis] + np.arange(n)) // each
+                part = np.add.reduceat(part, np.flatnonzero(np.diff(cell, prepend=-1)), axis)
+                place.append(slice(cell[0], cell[-1] + 1))
+            with lock:
+                view = filled[tuple(place)]
+                view += part[tuple(map(slice, view.shape))]
 
     list(scan.pool.map(look, np.ndindex(*(-(-scan.shape // scan.chunk)))))
-    return inside
+    return filled > each**3 / 2
 
 
 def with_rim(windings: Windings, count: int) -> Windings:
