@@ -1,6 +1,7 @@
 """What is written for the spiral fit, on a made-up scroll in which the right answer is known."""
 import json
 import sys
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -22,10 +23,26 @@ def around(radius, degrees, sure=None):
     return Sheet("a", 0, points, mask, normals(points), np.ones(a.shape, int) if sure is None else sure.astype(int), np.full(a.shape, 0.97), (20.0, 20.0))
 
 
-def test_the_longer_sheet_is_the_outer_one():
-    assert np.degrees(spiral.turning([around(r, 330) for r in (300, 311, 323)])) == pytest.approx(330, rel=0.05)
-    assert np.degrees(spiral.turning([around(r, 200) for r in (323, 311, 300)])) == pytest.approx(-200, rel=0.05)
-    assert abs(spiral.turning([around(r, 20) for r in (300, 311)])) < 1
+def test_the_outer_side_of_a_stack():
+    assert np.degrees(spiral.turning([around(r, 330) for r in (300, 311, 323)])) == pytest.approx(330, rel=0.15)
+    assert np.degrees(spiral.turning([around(r, 200) for r in (323, 311, 300)])) == pytest.approx(-200, rel=0.15)
+    assert abs(spiral.turning([around(r, 60) for r in (300, 311)])) < spiral.ROUND
+
+
+@pytest.mark.parametrize("side", (1, -1))
+def test_the_outer_side_in_a_crushed_scroll(side):
+    """Pressed flat, dented, and with an outer sheet that is shorter than the inner one."""
+    a, z = np.meshgrid(np.radians(np.linspace(0, 350, 200)), np.arange(30) * 20.0)
+    sheets = []
+    for k in (-1, 0, 1):
+        wide, high = 900 + side * k * 11, 110 + side * k * 11
+        waves = (1 - side * k) * 6 * np.sin(23 * a)  # the inner sheet is wrinkled
+        points = np.stack([500 + z, 3000 + (high - 70 * np.exp(-((a - 1.6) ** 2) / 0.1)) * np.sin(a) + waves, 3000 + wide * np.cos(a)], -1)
+        ones = np.ones(a.shape, int)
+        sheets.append(Sheet("a", k, points, ones > 0, normals(points), ones, ones * 0.97, (20.0, 20.0)))
+    long = [np.linalg.norm(np.diff(s.points[0], axis=0), axis=1).sum() for s in sheets]
+    assert np.sign(long[2] - long[0]) == -side
+    assert side * np.degrees(spiral.turning(sheets)) > 200
 
 
 def test_the_fit_can_use_all_of_every_patch():
@@ -71,6 +88,25 @@ def test_a_stack_that_has_gone_round_tells_which_way_the_scroll_winds(pitch, tur
         s.parts[(slice(None),) * (not turned) + (slice(50, 53),)] = 0  # a gap from edge to edge
         s.parts[(slice(None),) * (not turned) + (slice(53, None),)] *= 10
     assert spiral.winds(sheets, spiral.turning(sheets)) == 0
+
+
+def test_a_stack_that_does_not_tell_its_outside_lies_like_the_others(tmp_path, monkeypatch, capsys):
+    stacks = {}
+    for name, degrees in (("a", 330), ("b", 300), ("c", 250), ("d", 40)):
+        stacks[name] = [replace(around(300 + 11 * k, degrees), surface=name, number=k - 1) for k in range(3)]
+        (tmp_path / f"{name}.json").write_text(json.dumps({"voxel_um": VOXEL_UM}))
+
+    def notes_of(names):
+        monkeypatch.setattr(spiral, "read", lambda *_: [s for name in names for s in stacks[name]])
+        monkeypatch.setattr(sys, "argv", ["", str(tmp_path), str(tmp_path / names), "--patches-only"])
+        spiral.main()
+        found = json.loads((tmp_path / names / "relative_windings.json").read_text())["collections"].values()
+        for c in found:
+            assert (np.diff([p["wind_a"] for p in c["points"].values()]) == 1).all()  # the sheets with the higher numbers lie further out
+        return {c["name"][0] for c in found}
+
+    assert notes_of("abcd") == {"a", "b", "c", "d"} and "without --outside" not in capsys.readouterr().out
+    assert notes_of("abd") == {"a", "b"} and "d: goes round the scroll by" in capsys.readouterr().out  # two others are too few
 
 
 def test_patches_and_notes_of_a_stack(scroll, tmp_path, monkeypatch, capsys):

@@ -42,7 +42,7 @@ class Stack:
     heights: np.ndarray  # [sheets, rows, columns]
     numbers: list[int]  # number of each sheet, 0 = the one nearest to the straightened surface
     distance: float  # usual distance between neighbouring sheets, in voxels
-    score: np.ndarray  # how sure a sheet can be followed, per cell: the higher the better (see check.py)
+    score: np.ndarray  # the signs that tell right places from wrong ones [sheets, signs, rows, columns] (see check.py)
 
 
 def sheet_share(layers: np.ndarray) -> np.ndarray:

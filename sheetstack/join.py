@@ -467,7 +467,7 @@ def save(page: Page, folder: str, voxel_um: float, maps=None, finer: int = 1) ->
     pieces = [f"{s.surface} {s.number:+d}" for s in page.pieces]
     meta = write_tifxyz(folder, page.points, page.mask, spacing, voxel_um, finer, pieces=pieces, certain_cm2=float(quad_areas(page.points, page.certain).sum() * cm2))
     for name, a in (("mask", 255 * page.certain), ("chance", 255 * page.chance), ("source", page.source)):
-        tifffile.imwrite(os.path.join(folder, f"{name}.tif"), a.astype(np.uint8), compression="zlib")
+        tifffile.imwrite(os.path.join(folder, f"{name}.tif"), a.astype(np.uint16 if a.max() > 255 else np.uint8), compression="zlib")
     if maps is not None:
         from .pipeline import picture, seen_flat
 

@@ -80,7 +80,7 @@ def test_a_surface_drawn_on_a_finer_grid(scroll, tmp_path):
     assert a.spacing == b.spacing == (spacing, spacing) and np.quantile(np.abs(a.points - b.points)[a.mask & b.mask], 0.99) < 0.15
 
 
-@pytest.mark.parametrize("change, words", [(lambda p, m: (p[:3, :3], m[:3, :3]), "too small"), (lambda p, m: (p + 5000, m), "hardly any papyrus")])
+@pytest.mark.parametrize("change, words", [(lambda p, m: (p[:3, :3], m[:3, :3]), "too small"), (lambda p, m: (p + 5000, m), "hardly any papyrus"), (lambda p, m: (p, m & False), "no point")])
 def test_a_surface_that_cannot_work_is_said_so(scroll, tmp_path, change, words):
     points, mask, spacing = rough_surface()
     write_tifxyz(str(tmp_path / "rough"), *change(points, mask), (spacing, spacing))

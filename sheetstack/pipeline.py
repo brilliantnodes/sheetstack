@@ -194,6 +194,8 @@ def run(surface: str, maps: Maps, folder: str, count: int = 5, every: float | No
     start = time.time()
     maps.forget()
     points, mask, spacing = read_tifxyz(surface, maps.finer)
+    if not mask.any():
+        raise ValueError("no point of this surface holds papyrus")
     every = (every / maps.finer,) * 2 if every else spacing
     points, mask = refine(points, mask, spacing)
     result = separate(maps, points, mask, count, level, log)

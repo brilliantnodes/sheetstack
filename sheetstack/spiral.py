@@ -23,7 +23,7 @@ import os
 from itertools import groupby
 
 import numpy as np
-from scipy.ndimage import binary_dilation, binary_erosion, find_objects, label
+from scipy.ndimage import binary_dilation, binary_erosion, find_objects, gaussian_filter1d, label
 
 from . import manifest
 from .join import SHARED, Sheet, read, relations
@@ -31,6 +31,9 @@ from .opendata import Addresses
 from .surface import write_tifxyz
 
 EDGE = 2  # grid points: the fit cuts off the outermost one of a patch, so notes keep this far away from the edge
+CALM = 120.0  # voxels: the way around the scroll is smoothed over this distance before its turning is read off
+ROUND = np.pi / 2  # so far a stack must go round the scroll to tell its outside; a shorter piece may lie in a dent
+ALIKE = 3  # a stack that does not tell its outside is taken to lie like the others, if so many tell theirs and all say the same
 CLEAR = 2, 0.75  # so many stacks, and this share of all that say something, must agree on the way a scroll winds
 
 
@@ -50,18 +53,19 @@ def pieces(sheet: Sheet) -> list[tuple[tuple[slice, slice], np.ndarray]]:
 
 
 def turning(sheets: list[Sheet]) -> float:
-    """The angle through which a stack goes round the scroll, in radians; above zero if the sheets with the higher numbers
-    lie further out. Of two sheets the outer one is the longer one, by the angle times their distance."""
-    angle = np.zeros(2)
-    for a, b in zip(sheets, sheets[1:]):
-        both = a.mask & b.mask
-        apart = np.median(np.linalg.norm(b.points - a.points, axis=-1)[both])
-        for axis in (0, 1):
-            n = both.shape[axis]
-            there = both.take(range(1, n), axis) & both.take(range(n - 1), axis)
-            longer = np.linalg.norm(np.diff(b.points, axis=axis), axis=-1) - np.linalg.norm(np.diff(a.points, axis=axis), axis=-1)
-            angle[axis] += longer[there].sum() / apart / max(there.any(axis).sum(), 1)
-    return float(angle[np.abs(angle).argmax()] / max(len(sheets) - 1, 1))
+    """The angle by which a stack goes round the scroll, in radians: so far the way along its middle sheet turns from one end
+    to the other, whatever dents it has in between. Above zero if the sheets with the higher numbers lie on its outer side."""
+    middle, both, found = sheets[len(sheets) // 2].points[..., 1:], sheets[0].mask & sheets[-1].mask, []
+    for axis, spacing in enumerate(sheets[0].spacing):
+        step = np.moveaxis(np.diff(gaussian_filter1d(middle, CALM / spacing, axis=axis, mode="nearest"), axis=axis), axis, 1)
+        far = np.linalg.norm(step, axis=-1)
+        moves = far > 0.25 * np.median(far)  # in a hole the way may stand still for a while
+        angles = [np.unwrap(np.arctan2(*s[m].T)) for s, m in zip(step, moves) if m.any()]
+        turns = np.median([a[-1] - a[0] for a in angles]) if angles else 0.0
+        ahead, up = np.gradient(middle, axis=axis), (sheets[-1].points - sheets[0].points)[..., 1:]
+        left = np.sign(ahead[..., 1] * up[..., 0] - ahead[..., 0] * up[..., 1])[both].mean()  # that is inside, if the angle grows
+        found.append((far.sum(1).mean(), -turns * np.sign(left)))
+    return float(max(found)[1])  # the longer way is the one around the scroll
 
 
 def winds(sheets: list[Sheet], outward: float) -> int:
@@ -121,31 +125,34 @@ def main():
     p.add_argument("--least", type=float, default=0.1, help="size a patch must have, in cm2 (default 0.1)")
     p.add_argument("--every", type=float, default=3.0, help="distance between two notes, in mm (default 3)")
     p.add_argument("--patches-only", action="store_true", help="leave out what says something about the scroll as a whole, such as the middle line and the outermost winding")
-    p.add_argument("--outside", choices=("p", "m"), help="the side of the stacks that faces the outside of the scroll (default: the one with the longer sheets)")
+    p.add_argument("--outside", choices=("p", "m"), help="the side of the stacks that faces the outside of the scroll (default: the outer side of the way that the sheets go)")
     a = p.parse_args()
     collections, patches, area, points, ways = {}, 0, 0.0, 1, []
     every_sheet = read(a.sheets, a.only)
     if not every_sheet:
         p.error(f"no sheets in {a.sheets}")
-    for surface, sheets in groupby(every_sheet, lambda s: s.surface):
-        sheets = list(sheets)
+    stacks = {surface: list(sheets) for surface, sheets in groupby(every_sheet, lambda s: s.surface)}
+    turns = {surface: {"p": np.pi, "m": -np.pi, None: turning(sheets)}[a.outside] for surface, sheets in stacks.items()}
+    tell = [np.sign(t) for t in turns.values() if abs(t) >= ROUND]
+    usual = tell[0] if len(tell) >= ALIKE and len(set(tell)) == 1 else None
+    for surface, sheets in stacks.items():
         with open(os.path.join(a.sheets, f"{surface}.json")) as f:
             report = json.load(f)
         um = report["voxel_um"]
         spacing = sheets[0].spacing
-        outward = {"p": np.pi, "m": -np.pi, None: turning(sheets)}[a.outside]
         for s in sheets:
             name = f"{surface}_{'pm'[s.number < 0] if s.number else ''}{abs(s.number)}"
             for k, (window, piece) in enumerate(pieces(s), 1):
                 if piece.sum() * np.prod(spacing) * (um * 1e-4) ** 2 >= a.least:
                     meta = write_tifxyz(os.path.join(a.out, "patches", f"{name}_{k}"), s.points[window], piece, spacing, um)
                     patches, area = patches + 1, area + meta["area_cm2"]
-        if abs(outward) < 1:
-            print(f"{surface}: goes round the scroll by {np.degrees(outward):.0f} degrees only, which does not tell its outside; no notes without --outside", flush=True)
+        outward = np.sign(turns[surface]) if abs(turns[surface]) >= ROUND else usual
+        if outward is None:
+            print(f"{surface}: goes round the scroll by {np.degrees(abs(turns[surface])):.0f} degrees only, which does not tell its outside; no notes without --outside", flush=True)
             continue
         ways.append(winds(sheets, outward))
         for i, note in enumerate(notes(sheets, tuple(max(2 * EDGE + 1, round(a.every * 1000 / um / s)) for s in spacing)), 1):
-            collections[str(len(collections) + 1)] = collection(f"{surface} {i}", [(np.sign(outward) * n, q) for n, q in note], points)
+            collections[str(len(collections) + 1)] = collection(f"{surface} {i}", [(outward * n, q) for n, q in note], points)
             points += len(note)
     os.makedirs(a.out, exist_ok=True)
     with open(os.path.join(a.out, "relative_windings.json"), "w") as f:
