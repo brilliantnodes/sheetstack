@@ -21,7 +21,7 @@ from scipy.ndimage import gaussian_filter
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from sheetstack.opendata import find
 from sheetstack.surface import read_tifxyz, unit, write_tifxyz
-from sheetstack.volume import Volume
+from sheetstack.volume import Crests, Volume, prediction
 
 
 def grid_normals(points: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -58,7 +58,7 @@ def nearest_run(on: np.ndarray, reach: int) -> np.ndarray:
     return best
 
 
-def nearest(volume: Volume, points: np.ndarray, mask: np.ndarray, reach: int = 15, jump: float = 6.0, sigma: float = 1.0) -> np.ndarray:
+def nearest(volume: Volume | Crests, points: np.ndarray, mask: np.ndarray, reach: int = 15, jump: float = 6.0, sigma: float = 1.0) -> np.ndarray:
     normal, ok = grid_normals(points, mask)
     offset = np.full(mask.shape, np.nan)
     offset[ok] = nearest_run(volume.layers(points[ok], normal[ok], reach) > 127, reach)
@@ -80,7 +80,7 @@ def nearest(volume: Volume, points: np.ndarray, mask: np.ndarray, reach: int = 1
     return np.where(move[..., None], points + np.nan_to_num(offset)[..., None] * normal, points)
 
 
-def twice(volume: Volume, points: np.ndarray, mask: np.ndarray) -> np.ndarray:
+def twice(volume: Volume | Crests, points: np.ndarray, mask: np.ndarray) -> np.ndarray:
     return nearest(volume, nearest(volume, points, mask), mask)
 
 
@@ -96,7 +96,7 @@ def main():
     finer = round(maps.voxel_um / a.surface_voxel_um) if a.surface_voxel_um else maps.finer
     for folder in a.surface:
         points, mask, spacing = read_tifxyz(folder, finer)
-        moved = twice(Volume(maps.prediction, bits=True), points, mask)
+        moved = twice(prediction(maps.prediction, maps.larger), points, mask)
         write_tifxyz(os.path.join(a.out, os.path.basename(os.path.normpath(folder))), moved, mask, spacing, maps.voxel_um, finer)
 
 

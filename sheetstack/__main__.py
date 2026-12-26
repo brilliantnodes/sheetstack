@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 
@@ -12,6 +13,16 @@ def whole_number(finer: float) -> int:
     if round(finer) < 1 or abs(finer / round(finer) - 1) > 0.02:
         raise ValueError(f"one voxel of the prediction must be as long as a whole number of voxels of the surface, not {finer:.3g}")
     return round(finer)
+
+
+def last_sheet(out: str, name: str, sign: str) -> str | None:
+    """The outermost sheet of a stack on the plus or the minus side, for the next stack to begin with; None if hardly
+    anything of it is certain."""
+    with open(os.path.join(out, f"{name}.json")) as f:
+        sheets = {int(number): sheet for number, sheet in json.load(f)["sheets"].items()}
+    number = max(sheets) if sign == "+" else min(sheets)
+    good = number and sheets[number]["certain_cm2"] > 0.05 * sheets[number]["area_cm2"]
+    return os.path.join(out, f"{name}_{'p' if sign == '+' else 'm'}{abs(number)}") if good else None
 
 
 def main():
@@ -29,6 +40,8 @@ def main():
     own.add_argument("--density", help="windings per voxel, times 1000 (lasagna grad_mag)")
     p.add_argument("--surface-voxel-um", type=float, help="voxel size of the grid the surface is drawn on (default: that of the public scan, or of your own prediction)")
     p.add_argument("--sheets", type=int, default=5, help="how many neighbouring sheets (default 5)")
+    p.add_argument("--plus", type=int, default=0, metavar="N", help="go on from the last sheet on the plus side, N times: it becomes the rough surface of the next stack. For surfaces of sheetstack-start this is the way to the middle")
+    p.add_argument("--minus", type=int, default=0, metavar="N", help="the same on the minus side, which is the way out for them")
     p.add_argument("--level", type=float, default=LEVEL, help=f"least chance of being right for what is called certain (default {LEVEL})")
     p.add_argument("--every", type=float, help="voxels between the points of the sheets (default: as many as the surface has)")
     p.add_argument("--threads", type=int, help="processor cores to use (default all)")
@@ -51,15 +64,34 @@ def main():
             maps.finer = whole_number(maps.voxel_um / a.surface_voxel_um)
     except (ValueError, OSError) as e:
         p.error(str(e))
+    there = lambda name: a.new and os.path.exists(os.path.join(a.out, f"{name}.json"))
     failed = 0
     for surface in a.surface:
-        if a.new and os.path.exists(os.path.join(a.out, os.path.basename(os.path.normpath(surface)) + ".json")):
-            continue
+        first = os.path.basename(os.path.normpath(surface))
         try:
-            run(surface, maps, a.out, a.sheets, a.every, a.level)
+            if not there(first):
+                run(surface, maps, a.out, a.sheets, a.every, a.level)
         except (ValueError, OSError) as e:  # one bad surface does not stop the others
             print(f"{surface}: {e}", file=sys.stderr)
             failed += 1
+            continue
+        for sign, often in (("+", a.plus), ("-", a.minus)):
+            name = first
+            for k in range(1, often + 1):
+                rough = last_sheet(a.out, name, sign)
+                name = f"{first}{sign}{k}"
+                try:
+                    if rough is None:
+                        raise ValueError("hardly anything of the sheet before is certain")
+                    if not there(name):
+                        run(rough, maps, a.out, a.sheets, a.every, a.level, name=name)
+                except ValueError as e:
+                    print(f"{name}: {e}, so it does not go on here", flush=True)
+                    break
+                except OSError as e:
+                    print(f"{name}: {e}", file=sys.stderr)
+                    failed += 1
+                    break
     sys.exit(1 if failed else 0)
 
 

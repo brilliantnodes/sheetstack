@@ -7,6 +7,11 @@ them, also where a scroll is squashed, and that is all that sheetstack needs to 
 
     sheetstack-start rough/PHerc0332 --scroll PHerc0332 --height 16000 --turn 15 25 35
     sheetstack rough/PHerc0332/* sheets/PHerc0332 --scroll PHerc0332
+
+The maps know well which way the sheets run, but not so well how many there are. The sheets that sheetstack found around
+such surfaces tell that much better, and with their help a second round draws surfaces that keep to one turn.
+
+    sheetstack-start rough/PHerc0332 --scroll PHerc0332 --found sheets/PHerc0332
 """
 from __future__ import annotations
 
@@ -14,16 +19,21 @@ import argparse
 import heapq
 import json
 import os
+from dataclasses import replace
+from itertools import product
+from string import ascii_lowercase
+from threading import Lock
 
 import numba as nb
 import numpy as np
 from scipy.ndimage import gaussian_filter, gaussian_filter1d, label
 from scipy.spatial import cKDTree
 
-from .opendata import Addresses, coarsest, find, middle_of
+from .opendata import BUCKET, Addresses, coarsest, find, inside, middle_of, told
 from .surface import write_tifxyz
+from .turns import CLEAR, WAYS, count_turns, longest_strip, read
 from .volume import Volume
-from .windings import Windings, lowest, number_windings, read_slopes
+from .windings import Windings, corrected, lowest, number_windings, read_slopes
 
 EVERY = 20  # voxels between the points of the surfaces
 CALM = 30.0  # voxels: the lines are smoothed over this distance
@@ -135,7 +145,7 @@ class Window:
             edge = np.unique(np.r_[empty[0], empty[-1], empty[:, 0], empty[:, -1]])
             middle = lowest(number, papyrus)
             self.middles.append(middle)
-            self.levels.append(flooded(number.astype(np.float64), np.isin(empty, edge[edge > 0]), *middle))
+            self.levels.append(flooded(number.astype(np.float64), np.isin(empty, edge[edge > 0]), *middle).astype(np.float32))
         self.most = np.median([a[np.isfinite(a)].max() for a in self.levels])
 
     def surface(self, number: float, overlap: float = 0) -> tuple[np.ndarray, np.ndarray] | None:
@@ -163,6 +173,14 @@ class Window:
         return np.concatenate([height, places], -1), (known[low] & known[low + 1])[:, column]
 
 
+def in_parts(points: np.ndarray, mask: np.ndarray, overlap: int, longest: float) -> list[tuple[np.ndarray, np.ndarray]]:
+    """A surface that goes once around the scroll and `overlap` columns further, cut into parts of at most `longest` columns,
+    each of which goes on over so many columns of the next one."""
+    once = points.shape[1] - overlap
+    edges = np.round(np.linspace(0, once, max(int(np.ceil(once / longest)), 1) + 1)).astype(int)
+    return [(points[:, a : b + overlap], mask[:, a : b + overlap]) for a, b in zip(edges, edges[1:])]
+
+
 def number_scroll(scroll: str, maps: Addresses, text: str | None = None) -> Windings:
     """All windings of a scroll in the public data, numbered. text: an umbilicus file; without one the newest public one is
     taken, and if there is none, the middle is looked for."""
@@ -170,6 +188,56 @@ def number_scroll(scroll: str, maps: Addresses, text: str | None = None) -> Wind
     text = text or middle_of(scroll, maps)
     slopes = read_slopes(Volume(density), [Volume(v) for v in across], coarser, maps.voxel_um)
     return number_windings(*slopes, middle_line(text, maps.finer) if text else None, log=print)
+
+
+def strip_of(folder: str, way: str | None) -> np.ndarray:
+    """What the stacks in a folder tell about the turns of their scroll: places on their longest strip of papyrus, and the
+    turns that they are on, see `corrected`. way: "CW" or "ACW", if it is known which way the scroll winds outwards."""
+    sheets = read(folder)
+    if not sheets:
+        raise ValueError(f"no sheets in {folder}")
+    sheets, _, count = count_turns(sheets, WAYS.get(way, 0))
+    if not (way or count.lead >= CLEAR):
+        raise ValueError(f"neither the public catalogue nor the sheets in {folder} tell which way the scroll winds outwards: give --outwards")
+    return longest_strip(sheets, count)
+
+
+def coarse_copy(levels: list[int], cell: float) -> int:
+    """The coarsest copy of a scan of which whole voxels make up a cell. cell: voxels of the full scan along it."""
+    return max(n for n in levels if cell % 2**n == 0)
+
+
+def scanned(scan: Volume, coarser: float, windings: Windings, planes: slice = slice(None)) -> np.ndarray:
+    """The cells that belong to the scroll: around it the public scans are 0. coarser: voxels of the prediction along one of
+    the scan's; planes: those that matter, in cells. All of the scan there is read, so give a coarse copy."""
+    each = max(1, round(windings.cell / coarser))
+    filled, lock = np.zeros(windings.numbers.shape, np.int32), Lock()  # voxels of the scan that are not 0, in every cell
+    first, last, _ = planes.indices(len(filled))
+
+    def look(index):
+        block = scan._chunk(index)
+        if block is not None:
+            part, place = (block > 0).astype(np.int32), []
+            for axis, n in enumerate(block.shape):  # a cell may lie in two blocks
+                cell = (index[axis] * scan.chunk[axis] + np.arange(n)) // each
+                part = np.add.reduceat(part, np.flatnonzero(np.diff(cell, prepend=-1)), axis)
+                place.append(slice(cell[0], cell[-1] + 1))
+            with lock:
+                view = filled[tuple(place)]
+                view += part[tuple(map(slice, view.shape))]
+
+    blocks, tall = -(-scan.shape // scan.chunk), scan.chunk[0]
+    list(scan.pool.map(look, (index for index in np.ndindex(*blocks) if (index[0] + 1) * tall > first * each and index[0] * tall < last * each)))
+    return filled > each**3 / 2
+
+
+def within_scan(windings: Windings, maps: Addresses, heights: tuple[float, float] | None = None) -> Windings:
+    """The windings without what does not belong to the scroll: the maps go on a little around it. heights: only what lies
+    between them is needed, in voxels."""
+    folder = maps.scan.rsplit("/", 1)[0]
+    level = coarse_copy([int(name) for name in inside(folder[len(BUCKET) :] + "/") if name.isdigit()], windings.cell * maps.finer)
+    planes = slice(*(int(k) for k in np.clip(windings.cells(np.array(heights)) + (-4, 5), 0, len(windings.numbers)))) if heights else slice(None)
+    return replace(windings, papyrus=windings.papyrus & scanned(Volume(f"{folder}/{level}"), 2**level / maps.finer, windings, planes))
 
 
 def main():
@@ -182,10 +250,13 @@ def main():
     p.add_argument("--voxel-um", type=float, help="voxel size of the prediction in micrometres, for your own maps")
     p.add_argument("--coarser", type=float, default=16, help="voxels of the prediction along one voxel of your maps (default 16)")
     p.add_argument("--middle", help="middle line of the scroll, as an umbilicus file (default: the newest public one; without one the tool finds it)")
+    p.add_argument("--found", metavar="SHEETS", help="for a second round: folder with the stacks that sheetstack wrote for the first one, on the same scan. They tell how many windings there are, and where, so that the surfaces keep to one turn. These are named u, not t")
+    p.add_argument("--outwards", choices=tuple(WAYS), help="with --found: which way the scroll winds outwards, as for sheetstack-join (default: as the public catalogue says, or else as the sheets tell)")
     p.add_argument("--surface-voxel-um", type=float, help="voxel size of the grid the surfaces are drawn on (default: that of the scan)")
     p.add_argument("--height", type=float, nargs="*", help="lower edges of the surfaces, in voxels of that grid (default: the whole scroll)")
     p.add_argument("--tall", type=float, default=800, help="height of a surface in voxels of the prediction (default 800)")
     p.add_argument("--turn", type=float, nargs="*", help="counted from the middle outwards (default: every third, so that the stacks of five sheets overlap)")
+    p.add_argument("--longest", type=float, default=10.0, help="length of a surface, in cm: longer turns are drawn in parts that overlap, named a, b, c and so on, because sheetstack needs about 0.25 GB of memory for every cm (default 10)")
     p.add_argument("--overlap", type=float, default=200, help="so many voxels of the prediction a surface goes on after a full turn, so that pages close without a gap (default 200)")
     a = p.parse_args()
     text = None
@@ -198,25 +269,35 @@ def main():
             with open(a.middle) as f:
                 text = f.read()
         maps = find(a.scroll, a.scan) if a.scroll else Addresses("", a.voxel_um)
+        strip = strip_of(a.found, a.outwards or told(maps.scan)) if a.found else None
         if a.scroll:
             windings = number_scroll(a.scroll, maps, text)
         else:
             slopes = read_slopes(Volume(a.density), [Volume(v) for v in a.across], a.coarser, a.voxel_um)
             windings = number_windings(*slopes, middle_line(text) if text else None, log=print)
+        if a.found:
+            windings = corrected(windings, strip)
     except (ValueError, OSError) as e:
         p.error(str(e))
     finer = round(maps.voxel_um / a.surface_voxel_um) if a.surface_voxel_um else maps.finer
     low, high = windings.voxels(np.flatnonzero(windings.fit > 0.5)[[0, -1]])
     starts = [(h + 0.5) / finer - 0.5 for h in a.height] if a.height else np.arange(low, high - a.tall, 0.75 * a.tall)
+    if (maps.scan or "").startswith(BUCKET):
+        windings = within_scan(windings, maps, (starts[0], starts[-1] + a.tall))
     for start in starts:
         window = Window(windings, np.arange(start, start + a.tall + 1, EVERY))
         for number in a.turn or np.arange(INNERMOST, window.most, 3):
             surface = window.surface(number, a.overlap)
             if surface is None:
                 continue
-            name = f"z{round((start + 0.5) * finer - 0.5):05d}_t{number:03g}"
-            meta = write_tifxyz(os.path.join(a.out, name), *surface, (EVERY, EVERY), maps.voxel_um, finer, turn=float(number))
-            print(f"{name}: {meta['area_cm2']:.1f} cm2", flush=True)
+            parts = in_parts(*surface, round(a.overlap / EVERY), a.longest * 1e4 / maps.voxel_um / EVERY)
+            letters = product(ascii_lowercase, repeat=int(np.ceil(np.log(len(parts)) / np.log(26))))  # none for a whole turn
+            for part, letter in zip(parts, map("".join, letters)):
+                if part[1].mean() < 0.1:
+                    continue
+                name = f"z{round((start + 0.5) * finer - 0.5):05d}_{'u' if a.found else 't'}{number:03g}{letter}"
+                meta = write_tifxyz(os.path.join(a.out, name), *part, (EVERY, EVERY), maps.voxel_um, finer, turn=float(number))
+                print(f"{name}: {meta['area_cm2']:.1f} cm2", flush=True)
 
 
 if __name__ == "__main__":

@@ -183,6 +183,27 @@ class Volume:
         return out
 
 
+class Crests:
+    """A phase map that is asked like a surface prediction, for scans that have none. The map is 255 on a sheet and 0 half
+    way to the next one; yes is where it is above 191, a sixth of the way to either side of a sheet. That gives bands about
+    as thick as those of a prediction. larger: voxels of the prediction's grid along one voxel of the map."""
+
+    def __init__(self, phase: Volume, larger: int):
+        self.phase, self.larger, self.address, self.shape = phase, larger, phase.address, phase.shape * larger
+
+    def layers(self, points: np.ndarray, normals: np.ndarray, reach: int) -> np.ndarray:
+        found = self.phase.smooth_layers((points + 0.5) / self.larger - 0.5, normals / self.larger, reach)
+        return np.where(found > 191, np.uint8(255), np.uint8(0))
+
+    def forget(self) -> None:
+        self.phase.forget()
+
+
+def prediction(address: str, larger: int = 0) -> Volume | Crests:
+    """Where sheets are, yes or no: a surface prediction, or a phase map with voxels so many times larger in its place."""
+    return Crests(Volume(address), larger) if larger else Volume(address, bits=True)
+
+
 @nb.njit(cache=True)
 def _mark(points, normals, steps, half, shift, wanted):
     """Marks the blocks around pieces of the normals: `half` a piece on either side of every step."""

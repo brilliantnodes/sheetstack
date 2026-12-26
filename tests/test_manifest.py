@@ -3,19 +3,21 @@ import json
 import os
 import re
 import subprocess
+from dataclasses import replace
 
 import numpy as np
 import pytest
 from made_up import places, write_zarr
 from test_start import COARSER, VOXEL_UM, exact, maps, middle, number  # noqa: F401
 
-from sheetstack import manifest, opendata
-from sheetstack.outline import scanned
+from sheetstack import manifest, opendata, start
+from sheetstack.start import coarse_copy, number_scroll, scanned, within_scan
 from sheetstack.surface import read_tifxyz
 from sheetstack.volume import Volume
 from sheetstack.windings import Windings
 
 SCAN = "20250101000000"
+NOWHERE = np.zeros((0, 4))  # sheets that tell nothing about the count of turns
 
 
 def gone(p, angle, half):
@@ -40,10 +42,10 @@ def bucket(maps, tmp_path, monkeypatch):  # noqa: F811
     (tmp_path / lasagna / "PHerc0001.lasagna.json").write_text(json.dumps({"groups": {"nx": {"zarr": "las_nx.ome.zarr/3"}}}))
     monkeypatch.setattr(opendata, "read", lambda address: open(address).read())
     monkeypatch.setattr(opendata, "inside", lambda folder: sorted(os.listdir(tmp_path / folder)) if (tmp_path / folder).is_dir() else [])
-    for module in (opendata, manifest):
+    for module in (opendata, manifest, start):
         monkeypatch.setattr(module, "BUCKET", f"{tmp_path}/")
+        monkeypatch.setattr(module, "inside", opendata.inside)
     monkeypatch.setattr(manifest, "read", opendata.read)
-    monkeypatch.setattr(manifest, "inside", opendata.inside)
     return opendata.Addresses("", VOXEL_UM, f"{tmp_path}/{volume}/2", density=f"{tmp_path}/{lasagna}/las_grad_mag.ome.zarr/3", finer=4)  # as if the surfaces had been drawn on a finer grid than the scan's
 
 
@@ -52,7 +54,7 @@ def test_all_a_fit_is_told_about_a_scroll(bucket, tmp_path, monkeypatch, capsys,
     known = {"pixel_size_um": VOXEL_UM, "shape": [320, 800, 800], "z_direction_is_top_to_bottom": flags[0], "left_handed_coordinates": flags[1]}
     monkeypatch.setattr(manifest, "facts", lambda scroll, scan: known if (scroll, scan) == ("PHerc0001", SCAN) else None)
     out = tmp_path / "out"
-    whole = manifest.write(str(out), bucket, seen)
+    whole = manifest.write(str(out), bucket, seen, NOWHERE)
     said = capsys.readouterr().out
     assert ("see who is right" in said) == (sense == "ACW") and ("fit.sh begins a fit" in said) == (sense is not None)
 
@@ -77,9 +79,31 @@ def test_all_a_fit_is_told_about_a_scroll(bucket, tmp_path, monkeypatch, capsys,
     assert subprocess.run(["sh", "-n", str(out / "fit.sh")]).returncode == 0
 
 
+def test_the_windings_are_counted_on_the_sheets(bucket, tmp_path, monkeypatch):
+    """They say that there are three turns for every two windings that the maps show."""
+    known = {"pixel_size_um": VOXEL_UM, "shape": [320, 800, 800]}
+    monkeypatch.setattr(manifest, "facts", lambda scroll, scan: known)
+    p = places((40, 100, 100), COARSER).reshape(-1, 3)
+    p = p[(number(p) > 1) & (number(p) < 26)]
+    whole, more = (manifest.write(str(tmp_path / name), bucket, "CW", strip) for name, strip in (("maps", NOWHERE), ("sheets", np.c_[p, 1.5 * number(p)])))
+    assert more.count == pytest.approx(1.5 * 20, abs=1) and more.pitch * more.count == pytest.approx(whole.pitch * whole.count, rel=0.1)
+    factor = [float(re.search(r'"dense_grad_mag_factor": ([\d.]+)', (tmp_path / name / "fit.sh").read_text())[1]) for name in ("maps", "sheets")]
+    assert factor[1] == pytest.approx(1.5 * factor[0], rel=0.1)
+
+
+def test_the_maps_go_on_around_the_scroll_but_its_windings_do_not(bucket):
+    maps = replace(bucket, finer=1)
+    windings = number_scroll("PHerc0001", maps)
+    n = number(windings.voxels(np.argwhere(windings.papyrus)))
+    whole, part = within_scan(windings, maps).papyrus, within_scan(windings, maps, (100, 180)).papyrus
+    assert n.max() > 23 and n[whole[windings.papyrus]].max() < 22 and whole[windings.papyrus][n < 12].all()
+    planes = slice(*np.ceil(windings.cells(np.array([100, 181]))).astype(int))
+    assert (part[planes] == whole[planes]).all() and part[planes].any()
+
+
 @pytest.mark.parametrize("cell, level", ((32, 5), (48, 4), (96, 5), (128, 5), (8, 3)))
 def test_whole_voxels_of_the_scan_make_up_a_cell(cell, level):
-    assert manifest.coarse_copy([0, 1, 2, 3, 4, 5], cell) == level
+    assert coarse_copy([0, 1, 2, 3, 4, 5], cell) == level
 
 
 @pytest.mark.parametrize("each", (2, 3))
@@ -93,5 +117,5 @@ def test_the_cells_of_the_scroll(tmp_path, each):
 
 
 def test_own_maps_are_left_alone(tmp_path, capsys):
-    assert manifest.write(str(tmp_path), opendata.Addresses("prediction", 9.6, density="density"), "CW") is None
+    assert manifest.write(str(tmp_path), opendata.Addresses("prediction", 9.6, density="density"), "CW", NOWHERE) is None
     assert "need the public maps" in capsys.readouterr().out and not list(tmp_path.iterdir())

@@ -19,10 +19,11 @@ import numpy as np
 
 from .counting import sheets_per_voxel
 from .opendata import BUCKET, WINDS, Addresses, coarsest, facts, inside, read, winds
-from .outline import Outline, outline, scanned
-from .start import EVERY, number_scroll
+from .outline import Outline, outline
+from .start import EVERY, number_scroll, within_scan
 from .surface import write_tifxyz
 from .volume import Volume
+from .windings import corrected, steepness
 
 FIT = """#!/bin/sh
 # A first spiral fit of {scroll}, written by sheetstack-spiral.
@@ -59,13 +60,9 @@ def counted(density: Volume, voxel_um: float) -> float:
     return float((often * sheets_per_voxel(shown, voxel_um)).sum() / (often * shown).sum())
 
 
-def coarse_copy(levels: list[int], cell: float) -> int:
-    """The coarsest copy of a scan of which whole voxels make up a cell. cell: voxels of the full scan along it."""
-    return max(n for n in levels if cell % 2**n == 0)
-
-
 def settings(whole: Outline, finer: int, share: float) -> dict:
-    """Where a first fit has to differ from the defaults, which were made for Scroll 1. share: see `counted`."""
+    """Where a first fit has to differ from the defaults, which were made for Scroll 1. share: how many windings there are for
+    every one that the density map shows."""
     return {
         "fit_volume_level": finer.bit_length() - 1,  # it works on the voxels of the surface prediction
         "dense_spacing_mode": "grad_mag",  # the winding model needs a fit to begin with
@@ -85,8 +82,9 @@ def outward(known: dict, seen: str | None) -> tuple[dict, str | None]:
     return {k: known[k] for k in WINDS if known.get(k) is not None}, sense or seen
 
 
-def write(out: str, maps: Addresses, sense: str | None) -> Outline | None:
-    """maps: the maps of the stacks; sense: which way the scroll winds outwards by the stacks, "CW", "ACW" or None."""
+def write(out: str, maps: Addresses, sense: str | None, strip: np.ndarray) -> Outline | None:
+    """maps: the maps of the stacks; sense: which way the scroll winds outwards by the stacks, "CW", "ACW" or None; strip:
+    places on the sheets, and the turns that they are on, see `corrected`."""
     public = re.fullmatch(re.escape(BUCKET) + r"((\w+)/volumes/(\d+)[^/]*)/\d+", maps.scan or "")
     if not public or not (maps.density or "").startswith(BUCKET):
         print("no middle line, outer shell and input manifest: they need the public maps of a scroll")
@@ -95,10 +93,11 @@ def write(out: str, maps: Addresses, sense: str | None) -> Outline | None:
     known = facts(scroll, scan)
     maps = replace(maps, finer=round(maps.voxel_um / known["pixel_size_um"]))  # that of the stacks is about the grid of their surfaces
     print(f"numbering all windings of {scroll}, which takes a few minutes", flush=True)
-    windings = number_scroll(scroll, maps)
-    levels = [int(name) for name in inside(folder + "/") if name.isdigit()]
-    level = coarse_copy(levels, windings.cell * maps.finer)
-    whole = outline(windings, scanned(Volume(f"{BUCKET}{folder}/{level}"), 2**level / maps.finer, windings))
+    by_maps = number_scroll(scroll, maps)
+    windings = corrected(by_maps, strip)
+    more = steepness(windings) / steepness(by_maps)
+    whole = outline(within_scan(windings, maps))
+    del by_maps, windings
     write_tifxyz(os.path.join(out, "outer_shell"), whole.shell, whole.there, (EVERY, EVERY), maps.voxel_um, turn=whole.count)
 
     def save(name: str, content: dict):
@@ -131,7 +130,7 @@ def write(out: str, maps: Addresses, sense: str | None) -> Outline | None:
         f.write(FIT.format(
             scroll=scroll, low=round(whole.middle[0, 0]), high=round(whole.middle[-1, 0]), um=maps.voxel_um, maps=of_maps, level=at,
             source=re.sub(r"https://([^.]+)\.[^/]+", r"s3://\1", source) + "/" + of_maps, space=uuid.uuid5(uuid.NAMESPACE_URL, f"{BUCKET}{folder}"), scan=scan, scale=1 / maps.finer,
-            settings=json.dumps(settings(whole, maps.finer, counted(Volume(coarsest(maps)[0]), maps.voxel_um)))[1:-1]))
-    print(f"{scroll} as a whole: {whole.count} windings, the middle line and the outermost winding; " + (
+            settings=json.dumps(settings(whole, maps.finer, more * counted(Volume(coarsest(maps)[0]), maps.voxel_um)))[1:-1]))
+    print(f"{scroll} as a whole: {whole.count} windings, the middle line and the outermost one; " + (
         "fit.sh begins a fit" if sense else 'inputs.json still lacks "spiral_outward_sense": see whether the scroll winds "CW" or "ACW"'))
     return whole

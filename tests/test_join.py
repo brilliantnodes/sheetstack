@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import tifffile
 from made_up import VOXEL_UM, number, rough_surface
-from test_turns import CLOSE, ROUND, Spiral, stacks
+from test_turns import CLOSE, Spiral, stacks
 
 from sheetstack import join
 from sheetstack.join import cuts, laid_out, pages, read, save
@@ -125,6 +125,19 @@ def test_a_sheet_that_leaps_leaves_a_gap():
     assert abs(page.certain.any(0).sum() - long[-1]) < 2
     gap = np.diff(np.flatnonzero(page.mask[-6])).max()  # the lower half of the page shows "a" alone
     assert -1 < gap - (long[51] - long[33]) < 5  # its normals are off beside the leap, so there it is not drawn
+
+
+def test_shreds_are_left_out():
+    """Where a page is torn between nearly all its points nothing is shown. Its edges stay, and so does a narrow tear."""
+    page = np.zeros((60, 80), bool)
+    page[5:55, 5:75] = True
+    page[30, 5:50] = False
+    shreds = np.s_[10:25, 50:70]
+    page[shreds] = np.random.default_rng(0).random((15, 20)) < 0.3
+    left = join.no_shreds(page)
+    assert not left[12:23, 52:68].any()
+    page[shreds] = left[shreds] = False
+    assert not (left & ~page).any() and (page & ~left).sum() < 60
 
 
 def test_sheets_without_a_certain_place():

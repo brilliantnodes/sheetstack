@@ -1,9 +1,11 @@
 """One count of turns for many stacks, on a made-up scroll in which the right answer is known."""
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 from sheetstack.surface import normals
-from sheetstack.turns import MUCH, SMALL, Sheet, around, count_turns, join_tiles, middle_line
+from sheetstack.turns import MUCH, SMALL, Sheet, around, aside, count_turns, join_tiles, longest_strip, mended, middle_line, settled
 
 
 class Spiral:
@@ -103,6 +105,69 @@ def test_the_middle_of_the_scroll():
     assert np.ptp(angle) < 1e-3 and distance.min() > 1e5
 
 
+def test_a_ring_may_have_holes_but_no_wide_gap():
+    ring = Spiral().sheet("a", 0, 0, ROUND, 1, slice(None))
+    for hole, known in ((slice(20, 30), True), (slice(20, 40), False)):
+        mask = ring.mask.copy()
+        mask[:, hole] = False
+        assert (np.abs(middle_line([replace(ring, mask=mask)])[1]).max() < 1000) == known
+
+
+def test_the_middle_line_stays_on_the_inner_side_of_the_innermost_sheets():
+    """The large ring says that the middle is at 500, 500. But the innermost sheet bends around a place beside it."""
+    ring = stacks(Spiral(), ("a", 0, 0.5, slice(None)))
+    angle = np.linspace(-2, 2, 40) + np.pi / 2
+    points = np.stack(np.broadcast_arrays(20.0 * np.arange(20)[:, None], 540 - 50 * np.sin(angle), 500 + 50 * np.cos(angle)), -1)
+    core = Sheet("core", 0, points, np.ones((20, 40), bool), normals(points, 0.7), np.full((20, 40), 99), np.ones((20, 40)), (20.0, 5.0))
+    line = middle_line(ring)
+    assert np.abs(aside(line, ring)[1] - line[1]).max() < 1e-6
+    away = lambda middle: np.linalg.norm(points[10, :, 1:] - middle, axis=-1).min()
+    assert away(line[1].mean(0)) < 15 and away(aside(line, [*ring, core])[1].mean(0)) > 30
+
+
+def forth_and_back(spiral):
+    """The stack of a surface that goes a third of the way round the scroll and comes back two turns further out. On its way back
+    its sheets are numbered the other way round. And another stack that covers all these turns."""
+    there = np.linspace(0.4, 2.6, 36)
+    sheets = [spiral.sheet("a", k, 0, np.r_[2 * np.pi * (2 + k) + there, 2 * np.pi * (4 - k) + there[::-1]], k + 2, np.r_[0:34, 38:72]) for k in (-1, 0, 1)]
+    return sheets + [spiral.sheet("b", turn - 3, 5, 2 * np.pi * turn + ROUND, turn + 3, slice(None)) for turn in range(1, 6)]
+
+
+@pytest.mark.parametrize("way", (1, -1))
+def test_a_surface_that_turns_back(way):
+    spiral = Spiral(way)
+    sheets, _, count = count_turns(forth_and_back(spiral))
+    group, turn, points = places(sheets, count)
+    assert len(sheets) == 11 and len(np.unique(group)) == 1 and count.outward == way
+    assert np.ptp(count.outward * turn - spiral.turn(points)) < 2 * CLOSE
+    assert all((np.diff(s.angle, axis=1)[s.parts[:, 1:] * s.parts[:, :-1] > 0] > 0).all() for s in sheets)
+
+
+def test_angles_that_leap_between_two_rows():
+    angle = np.linspace(0, 0.8, 50) + np.zeros((30, 1))
+    cut = angle.copy()
+    cut[12:, 20:] += 1
+    certain = np.zeros(angle.shape, bool)
+    certain[2:28, 5:15] = certain[2:28, 24:48] = True
+    for found in (mended(cut, certain), mended(cut, certain & (np.arange(50) > 20))):
+        assert np.abs(np.diff(found[:, 24:48], axis=0)).max() < 0.1
+    assert mended(angle, certain) is angle
+
+
+def test_a_region_that_was_joined_too_early():
+    """A ribbon of tiles in which a stretch was put one turn too far out, and one of its ends one turn too far in."""
+    index = np.arange(300).reshape(3, 100)
+    first, second = np.r_[index[:-1].ravel(), index[:, :-1].ravel()], np.r_[index[1:].ravel(), index[:, 1:].ravel()]
+    truth = np.broadcast_to(np.arange(100) // 20, (3, 100)).ravel()
+    turns, weight = truth[second] - truth[first], np.full(len(first), 4.5)
+    number = truth.copy()
+    number[index[:, 30:60]] += 1
+    number[index[:, 95:]] -= 1
+    assert np.ptp(settled(number, first, second, turns, weight) - truth) == 0
+    turns[(first == 35) & (second == 36)] += 1  # one that is wrong
+    assert np.ptp(settled(number, first, second, turns, weight) - truth) == 0
+
+
 def chain(n, weight=6.0):
     """The links of n tiles in a row on one turn: first, second, turns, weight."""
     return np.stack([np.arange(n - 1), np.arange(1, n), np.zeros(n - 1), np.full(n - 1, weight)], 1)
@@ -139,3 +204,15 @@ def test_the_surest_links_win():
     ring = np.array([[0, n, 1, 5 * MUCH], [n, 2 * n, 1, 4 * MUCH], [0, 2 * n, 3, 1.2 * MUCH]])
     group, number = joined(3 * n, *links, ring)
     assert len(np.unique(group)) == 1 and number[n] - number[0] == 1 and number[2 * n] - number[n] == 1
+
+
+@pytest.mark.parametrize("way", (1, -1))
+def test_places_on_the_longest_strip(way):
+    """Two stacks that lie on each other, and one far above them that nothing links to them."""
+    winds = Spiral(way)
+    sheets, _, count = count_turns(stacks(winds, ("a", 0, 2.5, slice(None)), ("b", 14, 4.5, slice(None)), ("c", 100, 9.5, slice(None))))
+    found = longest_strip(sheets, count)
+    assert len(found) > 100 and found[:, 0].max() < 20 * 34 and 0 <= found[:, 3].min() < 1
+    assert np.ptp(found[:, 3] - winds.turn(found[:, :3])) < 2 * CLOSE
+    bare = [replace(s, parts=np.zeros_like(s.parts)) for s in sheets]
+    assert longest_strip(*count_turns(bare)[::2]).shape == (0, 4)

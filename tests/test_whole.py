@@ -6,9 +6,9 @@ import sys
 import numpy as np
 import pytest
 import tifffile
-from made_up import VOXEL_UM, number, rough_surface
+from made_up import SHAPE, VOXEL_UM, number, places, rough_surface, write_zarr
 
-from sheetstack import __main__
+from sheetstack import __main__, pipeline
 from sheetstack.join import read
 from sheetstack.opendata import Addresses
 from sheetstack.pipeline import Maps, run, save
@@ -61,6 +61,24 @@ def test_every_sheet_stays_on_one_turn(scroll, tmp_path, names, least):
     assert 0 < area["certain_cm2"] <= area["area_cm2"] < 0.1
 
 
+def test_a_phase_map_stands_in_for_a_missing_prediction(scroll, tmp_path):
+    points, mask, spacing = rough_surface()
+    write_tifxyz(str(tmp_path / "rough"), points, mask, (spacing, spacing))
+    phase = 0.5 + 0.5 * np.cos(2 * np.pi * number(places([n // 2 for n in SHAPE], 2)))
+    fine = write_zarr(str(tmp_path / "fine"), np.round(255 * phase).astype(np.uint8), 64)
+    maps = Maps.open(Addresses(fine, VOXEL_UM, scroll["scan"], scroll["phase"], scroll["density"], larger=2))
+    result, report = run(str(tmp_path / "rough"), maps, str(tmp_path / "out"), log=None)
+    assert report["maps"]["larger"] == 2 and report["maps"]["prediction"] == fine
+    found = []
+    for i in range(5):
+        sheet = result.sheet(i)
+        there = result.mask[: sheet.shape[0], : sheet.shape[1]]
+        found.append(on_one_sheet(sheet, there))
+        assert found[-1][1] > 0.985
+        assert np.median(np.abs(number(sheet[there]) - found[-1][0])) < 0.12
+    assert sorted(n for n, _ in found) == list(range(min(found)[0], min(found)[0] + 5))
+
+
 def test_a_stack_goes_to_where_most_of_the_rough_surface_is(scroll, tmp_path):
     """One part of this surface lies ten sheets away from the other. Half way between them there is hardly anything of it."""
     points, mask, spacing = rough_surface()
@@ -102,6 +120,40 @@ def test_a_surface_that_cannot_work_is_said_so(scroll, tmp_path, change, words):
     write_tifxyz(str(tmp_path / "rough"), *change(points, mask), (spacing, spacing))
     with pytest.raises(ValueError, match=words):
         run(str(tmp_path / "rough"), Maps.open(Addresses(scroll["prediction"], VOXEL_UM)), str(tmp_path / "out"), log=None)
+
+
+def test_on_from_the_last_sheet_to_the_next_ones(scroll, tmp_path, monkeypatch, capsys):
+    points, mask, spacing = rough_surface()
+    write_tifxyz(str(tmp_path / "rough"), points, mask, (spacing, spacing))
+    call = ["", str(tmp_path / "rough"), str(tmp_path / "out"), "--prediction", scroll["prediction"], "--voxel-um", str(VOXEL_UM)]
+    call += ["--volume", scroll["scan"], "--phase", scroll["phase"], "--density", scroll["density"], "--plus", "2", "--minus", "1"]
+    monkeypatch.setattr(sys, "argv", call)
+    with pytest.raises(SystemExit) as end:
+        __main__.main()
+    assert end.value.code == 0
+    numbers = {}
+    for name in ("rough-1", "rough", "rough+1", "rough+2"):
+        sheets = [read_tifxyz(str(tmp_path / "out" / f"{name}_{k}"))[:2] for k in ("m2", "m1", "0", "p1", "p2")]
+        assert all(on_one_sheet(*sheet)[1] > 0.99 for sheet in sheets)
+        numbers[name] = np.array([on_one_sheet(*sheet)[0] for sheet in sheets])
+    way = numbers["rough"][1] - numbers["rough"][0]
+    assert abs(way) == 1 and all((np.diff(n) == way).all() for n in numbers.values())
+    # every stack has three sheets in common with the one before
+    assert [numbers[k][2] - numbers["rough"][2] for k in ("rough-1", "rough+1", "rough+2")] == [-2 * way, 2 * way, 4 * way]
+    # called again it finds everything there; and where hardly anything is certain, it does not go on
+    monkeypatch.setattr(sys, "argv", [*call, "--new"])
+    monkeypatch.setattr(pipeline, "run", None)
+    with pytest.raises(SystemExit) as end:
+        __main__.main()
+    assert end.value.code == 0
+    file = tmp_path / "out" / "rough+1.json"
+    report = json.loads(file.read_text())
+    report["sheets"]["+2"]["certain_cm2"] = 0.0
+    file.write_text(json.dumps(report))
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as end:
+        __main__.main()
+    assert end.value.code == 0 and "rough+2: hardly anything of the sheet before is certain" in capsys.readouterr().out
 
 
 def test_with_new_what_is_there_already_is_left_out(scroll, tmp_path, monkeypatch, capsys):

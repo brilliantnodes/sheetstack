@@ -3,13 +3,11 @@ windings lie between them. The spiral fit cannot do without the first, and has t
 from __future__ import annotations
 
 from dataclasses import dataclass
-from threading import Lock
 
 import numpy as np
 from scipy.ndimage import binary_fill_holes, distance_transform_edt, gaussian_filter, gaussian_filter1d, median_filter
 
 from .start import EVERY, Window, around
-from .volume import Volume
 from .windings import Windings
 
 MARKS = 100  # voxels between the points of the middle line
@@ -26,28 +24,6 @@ class Outline:
     there: np.ndarray  # where it is still there, or can be carried on [rows, columns]
     reach: float  # how far from the middle line the scroll goes, in voxels
     pitch: float  # how far the windings lie apart, seen from the middle, in voxels
-
-
-def scanned(scan: Volume, coarser: float, windings: Windings) -> np.ndarray:
-    """The cells that belong to the scroll: around it the public scans are 0. coarser: voxels of the prediction along one of
-    the scan's. The scan is read whole, so give a coarse copy."""
-    each = max(1, round(windings.cell / coarser))
-    filled, lock = np.zeros(windings.numbers.shape, np.int32), Lock()  # voxels of the scan that are not 0, in every cell
-
-    def look(index):
-        block = scan._chunk(index)
-        if block is not None:
-            part, place = (block > 0).astype(np.int32), []
-            for axis, n in enumerate(block.shape):  # a cell may lie in two blocks
-                cell = (index[axis] * scan.chunk[axis] + np.arange(n)) // each
-                part = np.add.reduceat(part, np.flatnonzero(np.diff(cell, prepend=-1)), axis)
-                place.append(slice(cell[0], cell[-1] + 1))
-            with lock:
-                view = filled[tuple(place)]
-                view += part[tuple(map(slice, view.shape))]
-
-    list(scan.pool.map(look, np.ndindex(*(-(-scan.shape // scan.chunk)))))
-    return filled > each**3 / 2
 
 
 def with_rim(windings: Windings, count: int) -> Windings:
@@ -71,10 +47,7 @@ def share(window: Window, number: int) -> np.ndarray:
     return np.array([beyond.mean() if len(points) > 8 else 0 for points, beyond in lines])
 
 
-def outline(windings: Windings, inside: np.ndarray | None = None) -> Outline:
-    """inside: the cells that belong to the scroll, if that is known; the maps go on a little around it."""
-    if inside is not None:
-        windings = Windings(windings.numbers, windings.papyrus & inside, windings.fit, windings.cell)
+def outline(windings: Windings) -> Outline:
     whole = np.flatnonzero((windings.fit > 0.5) & windings.papyrus.any((1, 2)))
     heights = windings.voxels(np.arange(whole[0], whole[-1] + 1))
     window = Window(windings, heights)
@@ -84,6 +57,7 @@ def outline(windings: Windings, inside: np.ndarray | None = None) -> Outline:
     count = int(max(np.max(level[np.isfinite(level)]) for level in window.levels))
     while count > 2 and share(window, count).mean() < LEFT:
         count -= 1
+    window.levels.clear()  # not needed any more, and large
     rim = with_rim(windings, count)
     has = np.flatnonzero(share(Window(rim, heights), count) > 0)
     run = max(np.split(has, np.flatnonzero(np.diff(has) > 1) + 1), key=len)
