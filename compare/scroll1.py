@@ -31,16 +31,15 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import requests
 import tifffile
+from density import shown
 from scipy.ndimage import distance_transform_edt
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import breadth_first_order, connected_components
 from scipy.spatial import cKDTree
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from sheetstack.counting import sheets_per_voxel
-from sheetstack.opendata import coarsest, find
+from sheetstack.opendata import find
 from sheetstack.surface import normals, read_tifxyz, unit
-from sheetstack.volume import Volume
 
 FOLDER = "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHercParis4/representations/spiral/20260411134726-spiral-dataset-20261019084150/"
 UM = 9.6
@@ -261,28 +260,20 @@ def winding_model(data: str, checked: Checked, count: int, seed: int = 0):
     return np.concatenate(points).astype(float), np.concatenate(numbers), np.concatenate(ray)
 
 
-def density_map(points: np.ndarray, numbers: np.ndarray, ray: np.ndarray, bands: int = 4, tall: int = 256, looks: int = 40) -> dict:
+def density_map(points: np.ndarray, numbers: np.ndarray, ray: np.ndarray, bands: int = 4, tall: int = 256) -> dict:
     """How many windings does the public density map show for every one of the winding model? Asked along the rays, at a few
-    heights: of the map as it is, and as sheetstack reads it (see counting.py)."""
+    heights only, as the map is large: of the map as it is, and as sheetstack reads it (see density.py)."""
     first = np.flatnonzero(np.r_[True, np.diff(ray) > 0])
     last = np.r_[first[1:], len(ray)] - 1
     a, b, count = points[first], points[last], np.abs(numbers[last] - numbers[first])
     low, high = np.minimum(a[:, 0], b[:, 0]), np.maximum(a[:, 0], b[:, 0])
     band = (high.max() - low.min()) / bands
     use = (count >= 5) & ((low - low.min()) % band < tall) & (high - low < tall)
-    a, way, count = a[use], (b - a)[use], count[use]
-    long = np.linalg.norm(way, axis=1)
-    density, across, coarser = coarsest(find("PHercParis4"))
-    q = (a[:, None] + way[:, None] * ((np.arange(looks) + 0.5) / looks)[:, None] + 0.5) / coarser - 0.5
-    shown, x, y = (Volume(v).smooth_layers(q.reshape(-1, 3), np.zeros((q.size // 3, 3)), 0)[0].reshape(q.shape[:2]).astype(float) for v in (density, *across))
-    x, y = (x - 128) / 127, (y - 128) / 127
-    lean = np.abs((np.sqrt(np.maximum(1 - x * x - y * y, 0)) * way[:, :1] + y * way[:, 1:2] + x * way[:, 2:]) / long[:, None])
-    found, whole = {}, (shown > 0).all(1)  # a ray must not leave the map
-    print(f"\nthe density map along {whole.sum()} rays of the winding model, {count[whole].sum():.0f} windings:")
-    for name, per_voxel in (("as it is", shown / 1000), ("as sheetstack reads it", sheets_per_voxel(shown / 1000, UM))):
-        crossed = ((per_voxel * lean).mean(1) * long)[whole]
-        found[name] = round(crossed.sum() / count[whole].sum(), 3)
-        print(f"{name}: {found[name]:.2f} windings for one")
+    *both, whole = shown(find("PHercParis4"), a[use], b[use])
+    count = count[use][whole]
+    print(f"\nthe density map along {len(count)} rays of the winding model, {count.sum():.0f} windings:")
+    found = {name: round(windings[whole].sum() / count.sum(), 3) for name, windings in zip(("as it is", "as sheetstack reads it"), both)}
+    print("; ".join(f"{name}: {share:.2f} windings for one" for name, share in found.items()))
     return found
 
 

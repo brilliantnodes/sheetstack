@@ -5,7 +5,8 @@
 Left: one plane of the scan (constant z) with the surfaces drawn in. Right: the papyrus seen flat along the surface, the
 mean of seven layers of the scan; the line shows where the plane on the left cuts it. Where a surface stays on one sheet
 the fibres run on, where it slips to the next one they break off.
-Upper row: the single surface, in the colour of that sheet of the stack it is on, white where it is on none of them.
+Upper row: the single surface, in the colour of that sheet of the stack it is on. Its line is white where it is on none of
+them; seen flat it is grey there, and wherever sheetstack is not certain of the sheet.
 Lower row: the stack, and its middle sheet seen flat; what sheetstack does not call certain is darker, and its line thin.
 """
 from __future__ import annotations
@@ -31,6 +32,8 @@ COLOURS = [(95, 150, 255), (60, 220, 200), (255, 214, 64), (255, 128, 64), (232,
 WHITE = (255, 255, 255)
 ON = 5.0  # voxels: this near to a sheet a surface is on it
 UNSURE = 0.45  # brightness of what is not certain
+TINT = 0.5  # how strongly a flat view is coloured
+EVERY = 4  # pixels: that often one asks which sheet a flat view is on
 
 
 def read(folder: str, finer: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
@@ -88,6 +91,13 @@ def flat(scan, points, mask, certain, zoom) -> Image.Image:
     return Image.fromarray((grey(out) * np.where(certain, 1, UNSURE)).astype(np.uint8)).convert("RGB")
 
 
+def tinted(image: Image.Image, number: np.ndarray) -> Image.Image:
+    """A flat view in the colours of the sheets it is on. number: the sheet for every few pixels, -1 for none."""
+    rows, columns = (np.arange(n) // EVERY for n in (image.height, image.width))
+    colours = np.array([*COLOURS, WHITE])[number[rows][:, columns]] / 255
+    return Image.fromarray((np.asarray(image) * (1 - TINT + TINT * colours)).astype(np.uint8))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("scroll")
@@ -121,9 +131,8 @@ def main():
     others = [cut(*window(*s, (a.row, a.column), a.size, a.zoom), z) for s in sheets]
     # which sheet is the single surface on?
     fine = [window(*s, (a.row, a.column), (a.size[0] * 1.3, a.size[1] * 1.3), 0.25) for s in sheets]
-    trees = [cKDTree(q[m]) for q, m, _ in fine]
-    on = lambda q: (lambda d: np.where(d.min(0) < ON, d.argmin(0), -1))(np.stack([t.query(q)[0] for t in trees]))
-    number = on(np.array([(z, y, x) for _, _, y, x, _ in lines[0]]))
+    on = lambda trees, q: (lambda d: np.where(d.min(0) < ON, d.argmin(0), -1))(np.stack([t.query(q, distance_upper_bound=ON)[0] for t in trees]))
+    number = on([cKDTree(q[m]) for q, m, _ in fine], np.array([(z, y, x) for _, _, y, x, _ in lines[0]]))
     colour = [WHITE if k < 0 else COLOURS[k] for k in number]
 
     scan = Volume(re.sub(r"\d+$", lambda m: str(int(m[0]) - 2), maps.scan))  # the copy with voxels as large as those of the prediction
@@ -139,7 +148,10 @@ def main():
     draw(upper, lines[0], across, colour)
     for line, k in zip(others, COLOURS):
         draw(lower, line, across, [k] * len(line))
-    right = [flat(scan, *v, a.zoom) for v in views]
+    points, there, _ = (q[::EVERY, ::EVERY] for q in views[0])
+    seen = np.where(there, on([cKDTree(q[m & sure]) for q, m, sure in fine], points), -1)
+    ours = np.where(views[1][2][::EVERY, ::EVERY], len(STACK) // 2, -1)
+    right = [tinted(flat(scan, *v, a.zoom), k) for v, k in zip(views, (seen, ours))]
     draw(right[0], lines[0], along, colour)
     draw(right[1], lines[1], along, [COLOURS[2]] * len(lines[1]))
 
