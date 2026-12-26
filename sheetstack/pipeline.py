@@ -14,11 +14,12 @@ from .check import LEVEL, certain, chance
 from .even import even
 from .opendata import Addresses
 from .stack import Columns, Fitter, Stack, are_alone, fit
-from .straighten import CELL, read_layers, slopes, straighten
+from .straighten import CELL, best_place, read_layers, slopes, straighten, walk
 from .surface import STEP, at_places, cells, normals, quad_areas, read_tifxyz, refine, spread, without_leaps, write_tifxyz
 from .volume import Volume
 
 REACH = 40  # layers on either side of the straightened surface; up to three times as many where a scroll is wound loosely
+WORTH = 0.15  # a stack is moved as a whole if it holds so much more of the rough surface at another place
 
 
 @dataclass
@@ -96,6 +97,20 @@ def seen_flat(scan: Volume, coarser: int, points: np.ndarray, mask: np.ndarray) 
     return out
 
 
+def along_first(maps: Maps, points: np.ndarray, mask: np.ndarray, log=None) -> tuple[np.ndarray, np.ndarray, float]:
+    """A straightened surface laid along the first sheet that is found, and the distance between neighbouring sheets. The
+    columns run parallel to the sheets then, and neighbouring columns look more alike, which helps most where the papyrus
+    is crushed."""
+    normal = normals(points)
+    alone = fit(read_columns(maps, points, normal, mask), 1)
+    first = alone.heights[0]
+    points, mask = even(points + spread(gaussian_filter(first, 1.0, mode="nearest"), mask.shape, CELL)[..., None] * normal, mask)
+    if log:
+        low, high = np.percentile(first, [5, 95])
+        log(f"followed: nine tenths moved by {low:.1f} to {high:.1f} voxels")
+    return points, mask, alone.distance
+
+
 def look_again(maps: Maps, points: np.ndarray, normal: np.ndarray, mask: np.ndarray, stack: Stack) -> None:
     """A second look at every sheet, from the middle one outwards, now with the columns laid along it. So every sheet is seen
     as well as the middle one, which the columns ran along before; it is still held to one sheet further than the last."""
@@ -118,18 +133,16 @@ def separate(maps: Maps, points: np.ndarray, mask: np.ndarray, count: int = 5, l
     some = tuple(np.argwhere(mask)[::200].T)
     if maps.prediction.layers(points[some], normals(points)[some], REACH).any(0).mean() < 0.1:
         raise ValueError("the prediction shows hardly any papyrus around this surface; was it made on another scan, or is it drawn on another grid (--surface-voxel-um)?")
+    rough, there = points, mask
     points, mask = straighten(maps.prediction, points, mask, log=log)
-    # Once more, along the first sheet that is found. The columns run parallel to the sheets then, and neighbouring
-    # columns look more alike, which helps most where the papyrus is crushed.
+    points, mask, distance = along_first(maps, points, mask, log)
+    way, now, then = best_place(points, mask, rough, there, count / 2 * distance)
+    if then > now + WORTH:
+        if log:
+            log(f"moved as a whole by {way:.0f} voxels: there the stack holds {then:.0%} of the rough surface, not {now:.0%}")
+        points, mask, distance = along_first(maps, *walk(maps.prediction, points, mask, way, log), log)
     normal = normals(points)
-    alone = fit(read_columns(maps, points, normal, mask), 1)
-    first = alone.heights[0]
-    points, mask = even(points + spread(gaussian_filter(first, 1.0, mode="nearest"), mask.shape, CELL)[..., None] * normal, mask)
-    if log:
-        low, high = np.percentile(first, [5, 95])
-        log(f"followed: nine tenths moved by {low:.1f} to {high:.1f} voxels")
-    normal = normals(points)
-    room = int(np.clip(round((count / 2 + 1) * alone.distance), REACH, 3 * REACH))  # for all sheets, and one more on either side
+    room = int(np.clip(round((count / 2 + 1) * distance), REACH, 3 * REACH))  # for all sheets, and one more on either side
     columns = read_columns(maps, points, normal, mask, room)
     stack = fit(columns, count, log=log)
     look_again(maps, points, normal, mask, stack)

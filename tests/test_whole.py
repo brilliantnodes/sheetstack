@@ -61,6 +61,22 @@ def test_every_sheet_stays_on_one_turn(scroll, tmp_path, names, least):
     assert 0 < area["certain_cm2"] <= area["area_cm2"] < 0.1
 
 
+def test_a_stack_goes_to_where_most_of_the_rough_surface_is(scroll, tmp_path):
+    """One part of this surface lies ten sheets away from the other. Half way between them there is hardly anything of it."""
+    points, mask, spacing = rough_surface()
+    points[..., 1] = 205 - 110 * np.clip((points[..., 2] - 140) / 180, 0, 1)
+    write_tifxyz(str(tmp_path / "rough"), points, mask, (spacing, spacing))
+    maps, said = Maps.open(Addresses(scroll["prediction"], VOXEL_UM, **{k: scroll[k] for k in ("scan", "phase", "density")})), []
+    run(str(tmp_path / "rough"), maps, str(tmp_path / "out"), log=said.append)
+    assert sum("moved as a whole" in s for s in said) == 1
+    numbers = []
+    for sheet in read(str(tmp_path / "out")):
+        number_, share = on_one_sheet(sheet.points, sheet.mask)
+        assert share > 0.99
+        numbers.append(number_)
+    assert np.isin(np.round(number(points[mask])), numbers).mean() > 0.35  # half way there would be 0.2
+
+
 def test_a_surface_drawn_on_a_finer_grid(scroll, tmp_path):
     """Scans of 2.4 micrometres: four voxels of the grid the surface is drawn on lie along one of the prediction."""
     points, mask, spacing = rough_surface()

@@ -11,6 +11,7 @@ from __future__ import annotations
 import numba as nb
 import numpy as np
 from scipy.ndimage import binary_dilation, gaussian_filter
+from scipy.spatial import cKDTree
 
 from .even import even
 from .follow import put_together
@@ -18,6 +19,9 @@ from .surface import STEP, cells, eroded, normals, spread
 from .volume import Volume
 
 CELL = 4  # grid points along each side of the cells the equations are solved on (16 voxels)
+ROUNDS = (22, 9.0, 3.0), (20, 8.0, 2.0), (18, 7.0, 1.5)  # for each round: reach in layers, depth and width for `slopes`
+FAR = 300  # voxels: a stack is moved no further than that to where its rough surface is
+STRIDE = 36  # voxels: so far a surface is moved before it is straightened again
 
 
 def read_layers(volume: Volume, points: np.ndarray, normal: np.ndarray, mask: np.ndarray, reach: int, margin: int = 8, smooth: bool = False) -> np.ndarray:
@@ -129,11 +133,9 @@ def stack_height(layers: np.ndarray, mask: np.ndarray, depth: float, width: floa
     return height, clear
 
 
-def straighten(volume: Volume, points: np.ndarray, mask: np.ndarray, rounds=((22, 9.0, 3.0), (20, 8.0, 2.0), (18, 7.0, 1.5)), more: int = 3, calm: float = 10.0, log=None) -> tuple[np.ndarray, np.ndarray]:
-    """-> the moved surface on an even grid of its own, and the mask of its papyrus.
-
-    rounds: reach in layers, depth and width for `slopes`, for each round. The last round is repeated up to `more` times
-    as long as nine tenths of the moves still span more than `calm` voxels."""
+def straighten(volume: Volume, points: np.ndarray, mask: np.ndarray, rounds=ROUNDS, more: int = 3, calm: float = 10.0, log=None) -> tuple[np.ndarray, np.ndarray]:
+    """-> the moved surface on an even grid of its own, and the mask of its papyrus. The last round is repeated up to `more`
+    times as long as nine tenths of the moves still span more than `calm` voxels."""
     for i, (reach, depth, width) in enumerate(tuple(rounds) + (rounds[-1],) * more):
         normal, papyrus = normals(points, 2.5), cells(mask.astype(np.float32), CELL) > 0.5
         height, clear = stack_height(read_layers(volume, points, normal, mask, reach), mask, depth, width)
@@ -146,4 +148,31 @@ def straighten(volume: Volume, points: np.ndarray, mask: np.ndarray, rounds=((22
             log(f"straightened {i + 1}: nine tenths moved by {low:.1f} to {high:.1f} voxels")
         if i + 1 >= len(rounds) and high - low <= calm:
             break
+    return points, mask
+
+
+def best_place(points: np.ndarray, mask: np.ndarray, rough: np.ndarray, there: np.ndarray, half: float) -> tuple[float, float, float]:
+    """Where a stack that reaches `half` voxels to either side of a straightened surface holds most of the rough surface it
+    came from -> how far off that is, the share of the rough surface it holds now, and the share it would hold there.
+
+    A straightened surface keeps to the middle of the rough one. Where that leaps by many sheets there may be nothing of it
+    in the middle: one part lies far above, the other far below."""
+    papyrus, there = (cells(m.astype(np.float32), CELL) > 0.5 for m in (mask, there))
+    own, normal, rough = cells(points, CELL)[papyrus], cells(normals(points, 2.5), CELL)[papyrus], cells(rough, CELL)[there]
+    apart, near = cKDTree(own).query(rough, distance_upper_bound=1.5 * FAR)
+    found, height = np.isfinite(apart), np.full(len(rough), np.inf)
+    away = ((rough[found] - own[near[found]]) * normal[near[found]]).sum(-1)
+    beside = np.sqrt(np.maximum(apart[found] ** 2 - away**2, 0))
+    height[found] = np.where(beside < 1.5 * CELL * STEP, away, np.inf)
+    holds = lambda place: float((np.abs(height - place) < half).mean())
+    places = np.arange(-FAR, FAR + 1, 2.0)
+    best = places[np.argmax([np.maximum(1 - ((height - p) / half) ** 4, 0).sum() for p in places])]  # not at the very edge
+    return float(best), holds(0), holds(best)
+
+
+def walk(volume: Volume, points: np.ndarray, mask: np.ndarray, way: float, log=None) -> tuple[np.ndarray, np.ndarray]:
+    """Moves a straightened surface as a whole by `way` voxels, step by step, and straightens it again after every step."""
+    steps = int(np.ceil(abs(way) / STRIDE))
+    for _ in range(steps):
+        points, mask = straighten(volume, points + way / steps * normals(points, 2.5), mask, ROUNDS[-1:], 1, log=log)
     return points, mask
