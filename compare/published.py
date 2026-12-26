@@ -6,8 +6,9 @@ after line, so it is on the right sheet nearly everywhere. It tells which turn a
   surfaces   two points of one surface, some way apart: are they on the same turn?
   stacks     two neighbouring sheets at the same grid point: are they one turn apart?
   pages      what sheetstack-join wrote: is the count of turns on a strip right, from one end to the other?
+  spiral     what sheetstack-spiral wrote: do its patches keep to one turn, and do its notes count them right?
 
-    python compare/published.py strip rough=rough nearest=nearest sheets=sheets pages=pages
+    python compare/published.py strip rough=rough nearest=nearest sheets=sheets pages=pages spiral=spiral
 
 `strip` is a folder for the published surface, which is fetched (70 MB) if it is not there. The questions are those of
 scroll1.py, and so are the programs.
@@ -22,7 +23,7 @@ import numpy as np
 import requests
 import tifffile
 from scipy.ndimage import gaussian_filter1d
-from scroll1 import MM, Checked, Table, strips, surfaces
+from scroll1 import MM, Checked, Table, notes, numbered, strips, surfaces
 
 FOLDER = "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc1667/segments/20260612121456-w011_20260108140509268_merged_v4_flatboi_straightened_v4/mesh/20260612121456-on-20251217075048-2.399um-t2.tifxyz/"
 
@@ -71,18 +72,30 @@ class Published(Checked):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("strip", help="folder for the published surface")
-    p.add_argument("folders", nargs="*", help="name=folder: surfaces to compare; sheets=... holds stacks, pages=... what sheetstack-join wrote")
+    p.add_argument("folders", nargs="*", help="name=folder: surfaces to compare; sheets=... holds stacks, pages=... what sheetstack-join wrote, spiral=... the output of sheetstack-spiral")
     p.add_argument("--json", help="write the counts behind the tables to this file")
     a = p.parse_args()
     kinds = dict(f.split("=", 1) for f in a.folders)
-    pages = kinds.pop("pages", None)
-    checked, table, found = Published(a.strip), Table(), []
-    if kinds:
-        surfaces(checked, kinds, table)
-        table.show([f"{mm} mm" for mm in MM] + ["neighbours"], "two points of one surface on the same turn")
+    pages, spiral = kinds.pop("pages", None), kinds.pop("spiral", None)
+    checked, found = Published(a.strip), []
+
+    def show(table: Table, columns: list[str], title: str):
+        table.show(columns, title)
         found.append({row: {k: v.tolist() for k, v in cells.items()} for row, cells in table.rows.items()})
+
+    if kinds:
+        table = Table()
+        surfaces(checked, kinds, table)
+        show(table, [f"{mm} mm" for mm in MM] + ["neighbours"], "two points of one surface on the same turn")
     if pages:
         found.append(strips(checked, pages))
+    if spiral:
+        checked.finer = 1  # it counts in voxels of the prediction
+        table, count = Table(), Table()
+        surfaces(checked, {"spiral": spiral}, table)
+        show(table, [f"{mm} mm" for mm in MM], "two points of one patch on the same turn")
+        numbered(checked, count, "notes", *notes(os.path.join(spiral, "relative_windings.json")))
+        show(count, ["1 apart", "2 apart", "3 apart", "4 apart", "all of them"], "two places so many turns apart")
     if a.json:
         with open(a.json, "w") as f:
             json.dump(found, f, indent=1)
