@@ -2,13 +2,15 @@
 import json
 
 import numpy as np
+import pytest
 import tifffile
 from made_up import VOXEL_UM, number, rough_surface
+from test_turns import CLOSE, ROUND, Spiral, stacks
 
-from sheetstack.join import Meeting, Sheet, group, pages, read, save
+from sheetstack.join import cuts, laid_out, pages, read, save
 from sheetstack.opendata import Addresses
 from sheetstack.pipeline import Maps, run
-from sheetstack.surface import normals, write_tifxyz
+from sheetstack.surface import write_tifxyz
 
 
 def test_sheets_of_two_surfaces_become_pages(scroll, tmp_path):
@@ -38,89 +40,60 @@ def test_sheets_of_two_surfaces_become_pages(scroll, tmp_path):
     assert ((tifffile.imread(tmp_path / "page" / "mask.tif") > 0) == found[0].certain).all() and (tmp_path / "page" / "flat.jpg").exists()
 
 
-class Fake:
-    def __init__(self, surface, number, *parts):
-        """parts: number of a part, how many grid points it has, ..."""
-        self.surface, self.number, self.parts = surface, number, np.repeat(parts[::2], parts[1::2])[None]
-
-
-def meet(a, b, places, on, column_a=0, column_b=0):
-    return Meeting(a, b, places, on, np.array([0.0, column_a]), np.array([0.0, column_b]), np.eye(2))
-
-
-def test_no_page_holds_two_sheets_in_one_place():
-    sheets = [Fake("a", 0, 1, 50), Fake("a", 1, 2, 50), Fake("b", 0, 3, 50), Fake("b", 1, 4, 20, 5, 30)]
-    # 1 and 2 lie above each other. 3 lies on both, but better on 1. 5 lies on 2; 4 is in one sheet with it, which is not enough.
-    found, places = group(sheets, [meet(1, 2, 50, 0), meet(1, 3, 40, 40), meet(2, 3, 30, 28), meet(2, 5, 30, 30), meet(3, 5, 20, 0), meet(1, 4, 15, 7)])
-    page = found.page
-    assert page[1] == page[3] != page[2] == page[5] and page[4] not in (page[1], page[2])
-    assert places == dict(joined=70, refused=28, unclear=7)
-
-
-def test_a_page_may_hold_two_sheets_a_turn_apart():
-    sheets = [Fake("a", 0, 1, 100), Fake("a", 1, 2, 100), Fake("b", 0, 3, 100)]
-    for column, together in ((60, True), (5, False)):  # 3 lies on the beginning of 1, and on 2 so many columns further on
-        found, places = group(sheets, [meet(1, 2, 90, 0, 50, 50), meet(1, 3, 40, 40), meet(2, 3, 30, 30, 0, column)])
-        assert found.page[1] == found.page[3] and (found.page[1] == found.page[2]) == together
-        assert places == dict(joined=70 if together else 40, refused=0 if together else 30, unclear=0)
-    assert np.allclose(found.place(3, [0.0, 7.0]), found.place(1, [0.0, 7.0]))
-
-
-def test_a_gap_is_crossed_only_if_two_surfaces_agree():
-    def across(*right):  # parts 1 and 3 left of the gap are one sheet, parts 2 and 4 on its right another or the same
-        sheets = [Fake("a", 0, 1, 500, 2, 500), Fake("b", 1, 3, 500), *right]
-        middle = {k: np.argwhere(s.parts == k).mean(0)[1] for s in sheets for k in np.unique(s.parts)}
-        page = group(sheets, [meet(a, b, 100, 100, middle[a], middle[b]) for a, b in ((1, 3), (2, 4))])[0].page
-        assert page[1] == page[3] and page[2] == page[4]
-        return page[1] == page[2]
-
-    assert across(Fake("b", 1, 0, 500, 4, 500))
-    assert not across(Fake("b", 2, 0, 500, 4, 500))  # the second surface counts one sheet more on the right
-    assert not across(Fake("b", 1, 0, 500, 4, 50))  # too small to say anything
-    assert not across(Fake("c", 1, 0, 500, 4, 500))  # only the first surface is on both sides
-
-
-class Spiral:
-    """A sheet that winds round an upright axis, 14 voxels further out with every turn."""
-
-    way = np.linspace(0, 8 * np.pi, 20001)
-    radius = 200 + 14 * way / (2 * np.pi)
-    length = np.concatenate([[0], np.cumsum(np.hypot(np.diff(radius), radius[1:] * np.diff(way)))])
-
-    def sheet(self, surface, number, first, angle, *parts):
-        """angle: of every column; parts: number of a part, its columns, ..."""
-        z, r = 20.0 * (first + np.arange(20)), np.interp(angle, self.way, self.radius)
-        points = np.stack(np.broadcast_arrays(z[:, None], 500 + r * np.sin(angle), 500 + r * np.cos(angle)), -1)
-        certain = np.zeros(points.shape[:2], int)
-        for part, columns in zip(parts[::2], parts[1::2]):
-            certain[:, columns] = part
-        return Sheet(surface, number, points, np.ones(certain.shape, bool), normals(points, 0.7), certain, np.ones(certain.shape), (20.0, 20.0))
-
-    def turns(self, page, row):
-        """How often a row of a page goes round the axis; it must not go back on the way."""
-        angle = np.arctan2(page.points[..., 1] - 500, page.points[..., 2] - 500)
-        steps = np.diff(np.unwrap(angle[row][page.mask[row]]))
-        assert (steps > 0).all() or (steps < 0).all()
-        return abs(steps.sum()) / (2 * np.pi)
-
-
 def even(page, most=0.05):
+    """Neighbouring points of a page are as far apart as the grid says."""
     for axis in (0, 1):
         there = page.mask.take(range(1, page.mask.shape[axis]), axis) & page.mask.take(range(page.mask.shape[axis] - 1), axis)
         assert np.abs(np.linalg.norm(np.diff(page.points, axis=axis), axis=-1)[there] / 20 - 1).max() < most
 
 
-def test_a_page_follows_the_scroll_for_several_turns():
-    """Three sheets of each of two stacks that go once round the scroll: the end of a sheet meets the beginning of the next."""
-    spiral, sheets = Spiral(), []
-    angle = 2 * np.pi * np.arange(-2, 72) / 70
-    for first, surface in ((0, "a"), (14, "b")):
-        for k in range(3):
-            sheets.append(spiral.sheet(surface, k, first, 2 * np.pi * (k + 0.5) + angle, len(sheets) + 1, slice(None)))
-    (page,) = pages(sheets, least=20)
-    assert len(page.pieces) == 6
+def in_order(page, spiral):
+    """Every certain place lies on the turn that the page says, and the turns go on along every row without a leap."""
+    away = (page.turn - spiral.turn(page.points))[page.certain]
+    assert np.ptp(away) < CLOSE
+    for turn, mask in zip(page.turn, page.mask):
+        assert (np.diff(turn[mask]) < 0).all()  # from the outside of the scroll to its middle
+
+
+@pytest.mark.parametrize("way", (1, -1))
+def test_a_page_follows_the_scroll_for_several_turns(way):
+    """Three sheets of each of two stacks that go once round the scroll: the end of a sheet meets the beginning of the next.
+    The page begins on the outside, whichever way the scroll winds, and it is not mirrored: seen from the middle of the
+    scroll, its rows go down where its columns go to the right."""
+    spiral = Spiral(way)
+    (page,) = pages(stacks(spiral, ("a", 0, 0.5, slice(None)), ("b", 14, 0.5, slice(None))), least=20)
+    assert len(page.pieces) == 6 and page.strip == 1
     even(page)
-    assert 3 < spiral.turns(page, 8) < 3.1 and 3 < spiral.turns(page, 28) < 3.1
+    in_order(page, spiral)
+    assert 3 < np.ptp(page.turn[page.mask]) < 3.1
+    down, right = (np.gradient(page.points, axis=k)[17, 100, ::-1] for k in (0, 1))  # x, y, z
+    inward = [500, 500, 0] - page.points[17, 100, ::-1] * [1, 1, 0]
+    assert np.dot(np.cross(right, down), inward) < 0  # right x down points away from who looks at a page, that is outwards
+
+
+def test_a_long_strip_is_cut_into_pages():
+    spiral, longest = Spiral(), 1500
+    found = list(pages(stacks(spiral, ("a", 0, 0.5, slice(None)), ("b", 14, 0.5, slice(None))), least=20, longest=longest))
+    assert len(found) == 3  # three turns of 2 pi x 200 voxels and more
+    for page in found:
+        even(page)
+        in_order(page, spiral)
+        assert page.certain.any(0).sum() * 20 < longest + 60
+    first, second, third = (page.turn[page.certain] for page in found)
+    assert first.min() > second.max() - CLOSE and second.min() > third.max() - CLOSE
+
+
+def test_pieces_that_do_not_meet_keep_their_distance():
+    """One sheet of a stack is certain all along, the others only at their beginning, which meets nothing."""
+    spiral = Spiral(-1)
+    sheets = stacks(spiral, ("a", 0, 0.5, slice(None)))
+    for s in sheets[:-1]:
+        s.parts[:, 24:] = 0
+    (page,) = pages(sheets, least=20)
+    in_order(page, spiral)
+    way, turn = np.argwhere(page.certain)[:, 1] * 20, page.turn[page.certain]
+    slope, start = np.polyfit(turn, way, 1)  # three turns of nearly the same length: the way along the page goes with the turns
+    assert np.abs(way - slope * turn - start).max() < 80 and -1.05 < slope / (2 * np.pi * 172) < -0.95
 
 
 def test_a_sheet_that_slipped_is_cut_in_two():
@@ -134,4 +107,42 @@ def test_a_sheet_that_slipped_is_cut_in_two():
     both = (a.parts[14:] > 0).sum()  # the last six rows of "a" lie on the first ones of "b"
     assert 0.9 < page.certain.sum() / ((a.parts > 0).sum() + (b.parts > 0).sum() - both) <= 1
     even(page)
-    assert 0.9 < spiral.turns(page, 28) < 1
+    in_order(page, spiral)
+
+
+def test_a_sheet_that_leaps_leaves_a_gap():
+    """The grid of "a" leaps over a quarter of the scroll in one step, and is not certain there. "b", further up on the same
+    sheet, knows how much papyrus is missing. The page must not draw the one step over the whole gap."""
+    spiral, columns = Spiral(), np.arange(88)
+    a = spiral.sheet("a", 0, 0, 2 * np.pi * np.delete(columns, np.s_[34:51]) / 70, 1, slice(0, 28), 2, slice(40, None))
+    b = spiral.sheet("b", 0, 14, 2 * np.pi * columns / 70, 3, slice(None))
+    (page,) = pages([a, b], least=20)
+    even(page)
+    in_order(page, spiral)
+    long = np.r_[0, np.linalg.norm(np.diff(b.points[0], axis=0), axis=1).cumsum()] / 20
+    assert abs(page.certain.any(0).sum() - long[-1]) < 2
+    gap = np.diff(np.flatnonzero(page.mask[-6])).max()  # the lower half of the page shows "a" alone
+    assert -1 < gap - (long[51] - long[33]) < 5  # its normals are off beside the leap, so there it is not drawn
+
+
+def test_sheets_without_a_certain_place():
+    sheets = stacks(Spiral(), ("a", 0, 0.5, slice(None)))
+    for s in sheets:
+        s.parts[:] = 0
+    assert not list(pages(sheets))
+
+
+def test_a_strip_stretched_out():
+    """A strip on which a turn is 1000 voxels long at one end and 2000 at the other."""
+    turn = np.random.default_rng(0).uniform(0, 4, 20_000)
+    turns, way = laid_out(turn, 1000 + 250 * turn)
+    assert abs(np.interp(4, turns, way) - np.interp(0, turns, way) - 6000) < 10
+    assert abs(np.interp(1, turns, way) - np.interp(0, turns, way) - 1125) < 10
+
+
+def test_cuts():
+    assert cuts(np.arange(0, 1000.0), 2000)[0][0] == 0 and len(cuts(np.arange(0, 1000.0), 2000)) == 1
+    way = np.r_[np.arange(0, 1000.0), np.arange(1600, 1900.0)]
+    found = cuts(way, 600)
+    assert [round(b - a) for a, b in found] == [500, 500, 299]  # one half after the other, and what lies behind the gap
+    assert sum(((way >= a) & (way < b)).sum() for a, b in found) == len(way)

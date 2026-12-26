@@ -42,20 +42,26 @@ def lay_flat(points: np.ndarray, trust: np.ndarray) -> tuple[np.ndarray, np.ndar
     return row.reshape(points.shape[:2]), column.reshape(points.shape[:2])
 
 
-def lay_flat_graph(points, first, second, a, b, trust, sure=False, rounds: int = 5, cut: float = 0.3, longest: float = 1.25) -> tuple[np.ndarray, np.ndarray]:
+def lay_flat_graph(points, first, second, a, b, trust, sure=False, known=None, held: float = 1e-9, rounds: int = 5, cut: float = 0.3, longest: float = 1.25) -> tuple[np.ndarray, np.ndarray]:
     """The same for points in any order [n, 3], with their directions down and along, and steps from points a to points b.
     Every step should keep its length and its angles; the directions are turned until they agree with each other (as
     rigid as possible, Liu et al. 2008). Steps that cannot be kept, by more than `cut`, count less in a second pass.
     Steps longer than `longest` are taken for no longer than that, and a leap from one sheet to another gets the room of
-    one step at most: there is no papyrus in between. sure: steps that are known to stay on the sheet keep their length."""
+    one step at most: there is no papyrus in between. sure: steps that are known to stay on the sheet keep their length.
+    known: more pairs of points, (a, b, the way from a to b on the flat sheet as seen from a, the same as seen from b,
+    trust), a way being down + 1j * along; they keep their weight. held: how strongly every point is held at zero."""
     step = points[b] - points[a]
     most = np.where(sure, np.inf, np.where(np.linalg.norm(step, axis=-1) > TORN, 1.0, longest))
     seen = [(step * first[k]).sum(-1) + 1j * (step * second[k]).sum(-1) for k in (a, b)]  # from both ends
     seen = [z * np.minimum(1, most / np.maximum(np.abs(z), 1e-9)) for z in seen]
+    if known is not None:
+        cut = np.r_[np.full(len(a), cut), np.full(len(known[0]), np.inf)]
+        a, b, trust = (np.concatenate(k) for k in ((a, known[0]), (b, known[1]), (trust, known[4])))
+        seen = [np.concatenate(k) for k in zip(seen, known[2:4])]
     n, weight, turn = len(points), trust, np.ones(len(points), complex)
     collect = lambda at, z: np.bincount(at, z.real, n) + 1j * np.bincount(at, z.imag, n)
     for again in range(2):
-        solve = least_squares(a, b, weight, np.full(n, 1e-9)).solve
+        solve = least_squares(a, b, weight, np.full(n, held)).solve
         for _ in range(rounds):
             aim = 0.5 * (turn[a] * seen[0] + turn[b] * seen[1])
             pull = collect(b, weight * aim) - collect(a, weight * aim)

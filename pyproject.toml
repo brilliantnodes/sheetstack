@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "sheetstack"
 dynamic = ["version"]
-description = "Clean, separate papyrus sheets around any rough surface of a Herculaneum scroll scan"
+description = "Unrolls the scans of closed Herculaneum scrolls: clean single sheets around any rough surface, and long pages put together from them"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]

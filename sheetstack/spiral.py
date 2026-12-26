@@ -26,14 +26,15 @@ import numpy as np
 from scipy.ndimage import binary_dilation, binary_erosion, find_objects, gaussian_filter1d, label
 
 from . import manifest
-from .join import SHARED, Sheet, read, relations
 from .opendata import Addresses
 from .surface import write_tifxyz
+from .turns import Sheet, meetings, read
 
 EDGE = 2  # grid points: the fit cuts off the outermost one of a patch, so notes keep this far away from the edge
 CALM = 120.0  # voxels: the way around the scroll is smoothed over this distance before its turning is read off
 ROUND = np.pi / 2  # so far a stack must go round the scroll to tell its outside; a shorter piece may lie in a dent
 ALIKE = 3  # a stack that does not tell its outside is taken to lie like the others, if so many tell theirs and all say the same
+ENOUGH = 12  # grid points where the ends of a stack meet, before it says which way the scroll winds
 CLEAR = 2, 0.75  # so many stacks, and this share of all that say something, must agree on the way a scroll winds
 
 
@@ -72,7 +73,7 @@ def winds(sheets: list[Sheet], outward: float) -> int:
     """Which way the scroll winds outwards: 1 = as atan2(y, x) grows, which the fit calls CW, -1 = the other way, ACW, 0 = the
     stack does not say. It says it only if one certain part goes all the way round the scroll, from the beginning of a sheet
     to its end; across a gap the count can slip. outward: above zero if the sheets with the higher numbers lie further out."""
-    votes, grid, meet = np.zeros(2, int), sheets[len(sheets) // 2].points, relations(sheets)[1]
+    votes, grid, meet = np.zeros(2, int), sheets[len(sheets) // 2].points, meetings(sheets)
     for axis, length in enumerate(grid.shape[:2]):
         y, x = np.moveaxis(grid[..., 1:], (-1, axis), (0, 1))
         area = np.median((x * np.roll(y, -1, 0) - y * np.roll(x, -1, 0)).sum(0))  # above zero if the angle grows along this axis
@@ -83,7 +84,7 @@ def winds(sheets: list[Sheet], outward: float) -> int:
                 whole = np.any([(s.parts[here] > 0) & (s.parts[here] == s.parts[there]) for s in (sheets[i], sheets[j])], 0)
                 count = (whole & (gone > length / 2)).sum(), (whole & (gone < -length / 2)).sum()  # here sheet i ends, or begins
                 votes += count if further * outward * area > 0 else count[::-1]
-    return int(np.sign(votes[0] - votes[1])) if votes.max() > max(3 * votes.min(), SHARED) else 0
+    return int(np.sign(votes[0] - votes[1])) if votes.max() > max(3 * votes.min(), ENOUGH) else 0
 
 
 def notes(sheets: list[Sheet], every: tuple[int, int]) -> list[list[tuple[int, np.ndarray]]]:

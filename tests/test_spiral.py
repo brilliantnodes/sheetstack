@@ -9,10 +9,10 @@ from made_up import VOXEL_UM, number, rough_surface
 from scipy.ndimage import binary_erosion, label
 
 from sheetstack import spiral
-from sheetstack.join import Sheet
 from sheetstack.opendata import Addresses
 from sheetstack.pipeline import Maps, run
 from sheetstack.surface import normals, read_tifxyz, write_tifxyz
+from sheetstack.turns import Sheet
 
 
 def around(radius, degrees, sure=None):
