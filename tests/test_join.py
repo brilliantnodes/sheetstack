@@ -6,9 +6,9 @@ import numpy as np
 import pytest
 import tifffile
 from made_up import VOXEL_UM, number, rough_surface
-from test_turns import CLOSE, ROUND, Spiral, stacks
+from test_turns import CLOSE, Spiral, stacks
 
-from sheetstack import join
+from sheetstack import join, opendata
 from sheetstack.join import cuts, laid_out, pages, read, save
 from sheetstack.opendata import BUCKET, Addresses
 from sheetstack.pipeline import Maps, run
@@ -127,6 +127,19 @@ def test_a_sheet_that_leaps_leaves_a_gap():
     assert -1 < gap - (long[51] - long[33]) < 5  # its normals are off beside the leap, so there it is not drawn
 
 
+def test_shreds_are_left_out():
+    """Where a page is torn between nearly all its points nothing is shown. Its edges stay, and so does a narrow tear."""
+    page = np.zeros((60, 80), bool)
+    page[5:55, 5:75] = True
+    page[30, 5:50] = False
+    shreds = np.s_[10:25, 50:70]
+    page[shreds] = np.random.default_rng(0).random((15, 20)) < 0.3
+    left = join.no_shreds(page)
+    assert not left[12:23, 52:68].any()
+    page[shreds] = left[shreds] = False
+    assert not (left & ~page).any() and (page & ~left).sum() < 60
+
+
 def test_sheets_without_a_certain_place():
     sheets = stacks(Spiral(), ("a", 0, 0.5, slice(None)))
     for s in sheets:
@@ -162,7 +175,7 @@ def test_the_catalogue_is_asked_which_way_the_scroll_winds(tmp_path, monkeypatch
 
     given = []
     (tmp_path / "a.json").write_text(json.dumps({"voxel_um": VOXEL_UM, "maps": {"scan": f"{BUCKET}PHerc0001/volumes/20260101000000-{VOXEL_UM}um-masked.zarr/0"}}))
-    monkeypatch.setattr(join, "facts", facts if catalogue else lambda *_: {}["not in there"])
+    monkeypatch.setattr(opendata, "facts", facts if catalogue else lambda *_: {}["not in there"])
     monkeypatch.setattr(join, "read", lambda *_: stacks(Spiral(), ONE_SIDE))
     monkeypatch.setattr(join, "pages", lambda *a: given.append(a[-1]) or [])
     monkeypatch.setattr(sys, "argv", ["", str(tmp_path), str(tmp_path / "pages"), "--no-flat", *(("--outwards", option) if option else ())])

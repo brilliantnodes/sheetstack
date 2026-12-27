@@ -53,13 +53,13 @@ def normals(points: np.ndarray, sigma: float = 1.5) -> np.ndarray:
 # ---------------------------------------------------------------------------------------------------------------- tifxyz
 
 
-def read_tifxyz(folder: str, finer: int = 1) -> tuple[np.ndarray, np.ndarray, tuple[float, float]]:
+def read_tifxyz(folder: str, finer: int = 1, whole: bool = False) -> tuple[np.ndarray, np.ndarray, tuple[float, float]]:
     """-> points, mask, and the distance between neighbouring grid points along columns and rows, in voxels. finer: the
-    surface is drawn on a grid with so many voxels along one of ours."""
+    surface is drawn on a grid with so many voxels along one of ours; whole: with the parts that its mask.tif leaves out."""
     points = np.stack([tifffile.imread(os.path.join(folder, f"{a}.tif")).astype(np.float64) for a in "zyx"], -1)
     mask = (points > 0).all(-1) & np.isfinite(points).all(-1)
     extra = os.path.join(folder, "mask.tif")
-    if os.path.exists(extra):
+    if os.path.exists(extra) and not whole:
         m = tifffile.imread(extra)
         m = m[0] if m.ndim == 3 else m
         if m.shape == mask.shape:

@@ -7,12 +7,13 @@ import numpy as np
 import pytest
 from made_up import VOXEL_UM, number, rough_surface
 from scipy.ndimage import binary_erosion, label
+from test_turns import Spiral, forth_and_back, stacks
 
 from sheetstack import spiral
 from sheetstack.opendata import Addresses
 from sheetstack.pipeline import Maps, run
 from sheetstack.surface import normals, read_tifxyz, write_tifxyz
-from sheetstack.turns import Sheet
+from sheetstack.turns import Sheet, count_turns
 
 
 def around(radius, degrees, sure=None):
@@ -71,23 +72,13 @@ def test_a_note_ends_at_a_sheet_that_is_not_certain():
         assert np.allclose([np.hypot(*(p[1:] - 3000)) for _, p in note], [300 + 11 * (n + 2) for n, _ in note])
 
 
-@pytest.mark.parametrize("pitch", (12, -12, 0))
-@pytest.mark.parametrize("turned", (False, True))
-def test_a_stack_that_has_gone_round_tells_which_way_the_scroll_winds(pitch, turned):
-    a, z = np.meshgrid(np.radians(np.linspace(0, 400, 110)), np.arange(30) * 20.0)
-    sheets = []
-    for k in range(5):
-        radius = 300 - 12 * k + pitch * a / (2 * np.pi)  # the higher the number, the further in
-        points = np.stack([500 + z, 3000 + radius * np.sin(a), 3000 + radius * np.cos(a)], -1)
-        points = points.swapaxes(0, 1) if turned else points
-        ones = np.ones(points.shape[:2], int)
-        sheets.append(Sheet("a", k - 2, points, ones > 0, normals(points), ones * (k + 1), ones * 0.97, (20.0, 20.0)))
-    assert spiral.turning(sheets) < -1
-    assert spiral.winds(sheets, spiral.turning(sheets)) == np.sign(pitch)  # sheets that end where they began have slipped over one
-    for s in sheets:
-        s.parts[(slice(None),) * (not turned) + (slice(50, 53),)] = 0  # a gap from edge to edge
-        s.parts[(slice(None),) * (not turned) + (slice(53, None),)] *= 10
-    assert spiral.winds(sheets, spiral.turning(sheets)) == 0
+@pytest.mark.parametrize("way", (1, -1))
+def test_sheets_that_go_round_tell_which_way_the_scroll_winds(way):
+    scroll = Spiral(way)
+    told = lambda *rows: count_turns(stacks(scroll, *rows))[2]
+    count = told(("a", 0, 0.5, slice(None)))
+    assert count.outward == way and count.lead >= spiral.CLEAR
+    assert told(("a", 0, 0.5, slice(10, 40))).lead == 0  # certain on one side only
 
 
 def test_a_stack_that_does_not_tell_its_outside_lies_like_the_others(tmp_path, monkeypatch, capsys):
@@ -107,6 +98,21 @@ def test_a_stack_that_does_not_tell_its_outside_lies_like_the_others(tmp_path, m
 
     assert notes_of("abcd") == {"a", "b", "c", "d"} and "without --outside" not in capsys.readouterr().out
     assert notes_of("abd") == {"a", "b"} and "d: goes round the scroll by" in capsys.readouterr().out  # two others are too few
+
+
+def test_the_notes_of_a_surface_that_turns_back(tmp_path, monkeypatch):
+    """On its way back its sheets are numbered the other way round, but the notes rise towards the outside everywhere."""
+    for name in "ab":
+        (tmp_path / f"{name}.json").write_text(json.dumps({"voxel_um": VOXEL_UM}))
+    monkeypatch.setattr(spiral, "read", lambda *_: forth_and_back(Spiral()))
+    monkeypatch.setattr(sys, "argv", ["", str(tmp_path), str(tmp_path / "out"), "--patches-only"])
+    spiral.main()
+    found = json.loads((tmp_path / "out" / "relative_windings.json").read_text())["collections"].values()
+    assert len({c["name"] for c in found}) == len(found) and {c["name"][0] for c in found} == {"a", "b"}
+    for c in found:
+        wind, x, y = np.array([(p["wind_a"], *p["p"][:2]) for p in c["points"].values()]).T
+        assert (np.diff(np.hypot(x - 500, y - 500)[np.argsort(wind)]) > 5).all()
+    assert len(list((tmp_path / "out" / "patches").iterdir())) == 3 * 2 + 5
 
 
 def test_patches_and_notes_of_a_stack(scroll, tmp_path, monkeypatch, capsys):

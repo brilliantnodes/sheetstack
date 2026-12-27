@@ -10,6 +10,10 @@ Prints for every strip how many of its certain places lie on the turn that the p
 every turn in a crop to the next one that has certain places there. Two neighbouring turns must have neighbouring numbers.
 Where turns in between have no certain place in the crop, KOLLEMA may count as many sheets as the pages, or more, or fewer.
 More are an error of ours. Fewer may be one, or sheets that are torn away there or too crushed to be told apart.
+
+A sheet may split into its layers at one place, and then KOLLEMA counts one more there. A turn that the pages have missed
+would be missing in every crop. So the last line goes along the strip and asks for every step from one turn to the next one
+what most of the crops say that show it.
 """
 from __future__ import annotations
 
@@ -29,6 +33,7 @@ from numbered import SIZE, Crop
 
 UM = 9.6  # KOLLEMA's voxels, in micrometres
 ENOUGH = 20  # places that a turn must have in a crop
+CROPS = 3  # crops that must show a step from one turn to the next one
 
 
 def certain(folder: str) -> tuple[int, np.ndarray, np.ndarray]:
@@ -42,9 +47,9 @@ def certain(folder: str) -> tuple[int, np.ndarray, np.ndarray]:
     return meta["strip"], (points[there] + 0.5) / finer - 0.5, turn[there][:, 0]
 
 
-def compare(number: np.ndarray, turn: np.ndarray) -> np.ndarray | None:
+def compare(number: np.ndarray, turn: np.ndarray) -> tuple[np.ndarray, list] | None:
     """The places of one crop -> places, those that are right, and steps: to the next turn as KOLLEMA says or not, and over a
-    gap with as many sheets, more, or fewer."""
+    gap with as many sheets, more, or fewer. And every step to the next turn: from which one, over how many sheets."""
     middle = np.exp(2j * np.pi * turn).mean()  # all places of a crop are at the same side of the scroll
     if abs(middle) < 0.8:
         return None  # it lies in the middle of the scroll
@@ -58,7 +63,8 @@ def compare(number: np.ndarray, turn: np.ndarray) -> np.ndarray | None:
     sheet = [(lambda n, c: rise * n[c.argmax()])(*np.unique(number[which == t], return_counts=True)) for t in turns]
     between, seen = np.diff(turns), np.diff(sheet)
     next_, gap = between == 1, between > 1
-    return np.array([1, use.sum(), right, *(k.sum() for k in (next_, next_ & (seen == 1), gap & (seen == between), gap & (seen > between), gap & (seen < between)))])
+    steps = next_, next_ & (seen == 1), gap & (seen == between), gap & (seen > between), gap & (seen < between)
+    return np.array([1, use.sum(), right, *(k.sum() for k in steps)]), list(zip(turns[:-1][next_].tolist(), seen[next_].tolist()))
 
 
 def main():
@@ -77,7 +83,7 @@ def main():
         points, turn = (np.concatenate(k) for k in zip(*places))
         order = np.argsort(points[:, 0])
         points, turn = points[order], turn[order]
-        total = np.zeros(8, int)
+        total, steps = np.zeros(8, int), defaultdict(list)
         for file, low in crops.items():
             here = slice(*np.searchsorted(points[:, 0], [low[0], low[0] + SIZE - 1]))
             inside = ((points[here] >= low) & (points[here] <= low + SIZE - 1)).all(-1)
@@ -85,9 +91,14 @@ def main():
                 number, known = Crop(labels.read(file), low).number(points[here][inside])
                 found = compare(number[known], turn[here][inside][known]) if known.sum() >= 2 * ENOUGH else None
                 if found is not None:
-                    total += found
+                    total += found[0]
+                    for one, sheets in found[1]:
+                        steps[one].append(sheets)
         everywhere += total
         say(f"strip {strip}, {len(places)} page{'s' * (len(places) > 1)}, {np.ptp(turn):.1f} times round the scroll", total)
+        shown = [q for q in steps.values() if len(q) >= CROPS]
+        if shown:
+            print(f"    step by step along this strip: {len(shown)} times {CROPS} crops or more show a turn and the next one, and {sum(q.count(1) > len(q) / 2 for q in shown)} times most of them say that this is the next sheet")
     if len(strips) > 1:
         say("together", everywhere)
 

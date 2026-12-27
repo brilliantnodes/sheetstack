@@ -7,6 +7,7 @@ everything else that was found in that part of the scroll:
   surfaces         two points of one surface, some way apart: are they on the same turn?
   stacks           two neighbouring sheets at the same grid point: are they one turn apart?
   patches, notes   what sheetstack-spiral wrote: the same two questions
+  pages            what sheetstack-join wrote: is the count of turns on a strip right, up to where it begins?
   fibre traces     two points of one trace, some way apart: are they on the same turn?
   winding model    it numbers the sheets along rays: do the numbers of two crossings differ by the turns between them?
 
@@ -22,7 +23,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import sys
 import threading
 import time
@@ -65,6 +65,8 @@ def fetched(data: str, name: str) -> str:
 
 class Checked:
     """The largest connected piece of a surface that people checked."""
+
+    finer = 1  # voxels of the grid on which the surfaces to be compared are drawn, along one of 9.6 micrometres
 
     def __init__(self, data: str, name: str):
         with open(fetched(data, "umbilicus.json")) as f:
@@ -155,13 +157,13 @@ class Table:
             print(f"| {name} | {' | '.join(share(cells[c]) if c in cells else '-' for c in columns)} |")
 
 
-def surface(folder: str):
+def surface(folder: str, finer: int):
     """-> points, carried on over holes, papyrus, numbers of the certain parts if there are any, and the spacing."""
     points = np.stack([tifffile.imread(os.path.join(folder, f"{a}.tif")).astype(float) for a in "zyx"], -1)
     whole = (points > 0).all(-1)
-    points = points[tuple(distance_transform_edt(~whole, return_distances=False, return_indices=True))]
+    points = (points[tuple(distance_transform_edt(~whole, return_distances=False, return_indices=True))] + 0.5) / finer - 0.5
     file = os.path.join(folder, "parts.tif")
-    return points, whole, tifffile.imread(file).astype(int) if os.path.exists(file) else None, read_tifxyz(folder)[2]
+    return points, whole, tifffile.imread(file).astype(int) if os.path.exists(file) else None, read_tifxyz(folder, finer)[2]
 
 
 def on_grid(angle):
@@ -199,7 +201,7 @@ def surfaces(checked: Checked, kinds: dict[str, str], table: Table) -> np.ndarra
             jobs += [("patches", n, [os.path.join(folder, "patches", n)]) for n in sorted(os.listdir(os.path.join(folder, "patches")))]
         else:
             jobs += [(kind, n, [os.path.join(folder, n)]) for n in sorted(os.listdir(folder))]
-    read = [[surface(f) for f in folders] for *_, folders in jobs]
+    read = [[surface(f, checked.finer) for f in folders] for *_, folders in jobs]
     every = [points.reshape(-1, 3) for stack in read for points, *_ in stack]
     turns = iter(np.split(checked.turns(np.concatenate(every)), np.cumsum([len(q) for q in every])[:-1]))
     for (kind, name, _), stack in zip(jobs, read):
@@ -347,6 +349,35 @@ def along_traces(checked: Checked, table: Table, found: list[np.ndarray]):
             table.add("fibre traces", f"{mm} mm", (winding[a] == winding[b])[use])
 
 
+def strips(checked: Checked, folder: str) -> dict:
+    """The count of turns on the pages of sheetstack-join, for every strip that comes past the checked surface: how many of its
+    certain places there, on how many turns, and how many of them have the right count. The two counts begin at different
+    turns, so the most common difference is the right one."""
+    places, found = {}, {}
+    for page in sorted(os.listdir(folder)):
+        with open(os.path.join(folder, page, "meta.json")) as f:
+            strip = json.load(f)["strip"]
+        *points, said, sure = (tifffile.imread(os.path.join(folder, page, f"{a}.tif")) for a in ("z", "y", "x", "winding", "mask"))
+        places.setdefault(strip, []).append(((np.stack(points, -1)[sure > 0].astype(float) + 0.5) / checked.finer - 0.5, said[sure > 0]))
+    for strip, (points, said) in ((k, map(np.concatenate, zip(*v))) for k, v in places.items()):
+        turn = checked.turns(points)
+        on = np.isfinite(turn)
+        if on.sum() < 1000:
+            continue
+        off = said[on] - turn[on]
+        off = np.round(off - np.angle(np.exp(2j * np.pi * off).mean()) / (2 * np.pi)).astype(int)
+        first, count = np.floor(turn[on]).astype(int), np.unique(off, return_inverse=True)[1]
+        often = np.zeros((np.ptp(first) + 1, count.max() + 1))  # places on every checked turn, by the difference of the two counts
+        np.add.at(often, (first - first.min(), count), 1)
+        same, all_ = often @ often.T, np.outer(often.sum(1), often.sum(1))
+        far = np.abs(np.subtract.outer(*(np.arange(len(often)),) * 2))
+        bands = {f"{low} to {high}" if high > low else str(low): (far >= low) & (far <= high) for low, high in ((1, 1), (2, 4), (5, 9), (10, 19), (20, 99))}
+        found[strip] = dict(places=int(on.sum()), turns=int((often.sum(1) > 0).sum()), right=float(often.sum(0).max() / on.sum()), apart={k: float(same[b].sum() / all_[b].sum()) for k, b in bands.items() if all_[b].any()})
+        print(f"\nstrip {strip}: {on.sum()} certain places on {found[strip]['turns']} turns of the checked surface; {found[strip]['right']:.1%} have the right count;")
+        print("two places so many turns apart, is the number of turns between them right? " + ", ".join(f"{k}: {v:.1%}" for k, v in found[strip]["apart"].items()))
+    return found
+
+
 def whole_scroll(data: str, folder: str) -> dict:
     """The middle line, the outermost winding and the number of windings that sheetstack-spiral wrote, next to those in the
     organisers' input. Distances in mm: at the median place, and what nine places of ten stay below."""
@@ -373,13 +404,14 @@ def whole_scroll(data: str, folder: str) -> dict:
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("data", help="folder for the organisers' files")
-    p.add_argument("folders", nargs="*", help="name=folder: surfaces to compare; sheets=... holds stacks, spiral=... the output of sheetstack-spiral")
+    p.add_argument("folders", nargs="*", help="name=folder: surfaces to compare; sheets=... holds stacks, spiral=... the output of sheetstack-spiral, pages=... that of sheetstack-join")
     p.add_argument("--band", default="0000_top_band", help="which checked surface (default 0000_top_band)")
     p.add_argument("--rays", type=int, default=50000, help="how many rays of the winding model (default 50000)")
     p.add_argument("--traces", type=int, default=20000, help="how many fibre traces (default 20000)")
     p.add_argument("--json", help="write the counts behind the tables, and the distances, to this file")
     a = p.parse_args()
     kinds = dict(f.split("=", 1) for f in a.folders)
+    pages = kinds.pop("pages", None)
     checked, table, sure = Checked(a.data, a.band), Table(), np.zeros((0, 3))
     if a.traces:
         found = traces(checked, a.traces)
@@ -403,6 +435,8 @@ def main():
     found = [{row: {k: v.tolist() for k, v in cells.items()} for row, cells in t.rows.items()} for t in (table, count)]
     if "spiral" in kinds and os.path.exists(os.path.join(kinds["spiral"], "outer_shell")):
         found.append(whole_scroll(a.data, kinds["spiral"]) | {"density map": density if a.rays else None})
+    if pages:
+        found.append(strips(checked, pages))
     if a.json:
         with open(a.json, "w") as f:
             json.dump(found, f, indent=1)

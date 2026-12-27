@@ -19,12 +19,12 @@ upwards, counts ten times as much as one that is not what the density says acros
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numba as nb
 import numpy as np
 from scipy.fft import dctn, idctn
-from scipy.ndimage import gaussian_filter, label
+from scipy.ndimage import gaussian_filter, map_coordinates
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import dijkstra
 
@@ -41,6 +41,8 @@ TAKEN = 0.9  # that much of the slope across the sheets is left, as their direct
 SMOOTH = 0.05  # of the scroll's radius: the numbers are smoothed this much before signs are read off them
 APART = 12  # cells between the planes in which the signs are settled
 PLACES = 36  # so many places are tried as the middle of a plane
+COARSER = 0.5  # what a copy that is twice as coarse counts against a cell of which something is known
+INNER = 2.0  # turns at the inner end of a strip of papyrus, by which it is told how many there are further in
 WORSE = 0.004  # so much worse may the numbers of a plane fit, to save the middle line a leap of 0.4 cells for every cell of height
 
 
@@ -205,10 +207,11 @@ def _pull(numbers, out, across, asked, strict, share):
 
 def along_sheets(numbers: np.ndarray, slopes: np.ndarray, strict: np.ndarray, rounds: int = 30) -> np.ndarray:
     """The numbers that change least along the sheets and grow across them as the slopes say [3, z, y, x], begun with others.
+    The slopes are used up.
     Conjugate gradients; were all cells alike, cosine transforms would give the answer at once, so they show the way."""
     asked = np.sqrt((slopes**2).sum(0))
-    across = slopes / np.maximum(asked, 1e-9)
     papyrus = asked > 0
+    across = np.divide(slopes, np.maximum(asked, 1e-9), out=slopes)  # in place: with all cells of a scroll memory is short
     even = squares([frequencies(n) for n in asked.shape]) * float(papyrus.mean() * (1 + 2 * strict[papyrus].mean()) / 3)
     cores = nb.get_num_threads()
     guess = lambda a: idctn(dctn(a, norm="ortho", workers=cores) / even, norm="ortho", workers=cores)
@@ -332,7 +335,9 @@ def number_windings(slopes: np.ndarray, cell: float, middle: np.ndarray | None =
         f = np.clip((z - heights[i]) / (heights[i + 1] - heights[i]), 0, 1)
         rough[z] = (1 - f) * chosen[i][1] + f * chosen[i + 1][1]
     fitted = Slopes(y, x, np.median([radius(p) for p in papyrus[live]]), up)
-    numbers, fit = fitted.numbers(gaussian_filter(rough, (3, 1, 1)))
+    rough = gaussian_filter(rough, (3, 1, 1))
+    numbers, fit = fitted.numbers(rough)
+    del rough, planes, chosen
     strict = 1 + (STRICT - 1) * in_order(y, x) ** 4  # where sheets are in disorder, nobody knows what is along them
     around = tuple(slice(max(k[0] - 4, 0), k[-1] + 5) for k in (np.flatnonzero(papyrus.any(a)) for a in ((1, 2), (0, 2), (0, 1))))
     for _ in range(2):
@@ -340,3 +345,50 @@ def number_windings(slopes: np.ndarray, cell: float, middle: np.ndarray | None =
         numbers[around] = along_sheets(numbers[around], signs * slopes[(slice(None), *around)], strict[around])
     numbers /= TAKEN
     return Windings(numbers - np.median([numbers[z][lowest(numbers[z], papyrus[z])] for z in live]), papyrus, fit, cell)
+
+
+def steepness(windings: Windings) -> float:
+    """How many windings there are along a cell, on average."""
+    return float(np.hypot(*np.gradient(windings.numbers, axis=(1, 2)))[windings.papyrus].mean())
+
+
+def halved(a: np.ndarray) -> np.ndarray:
+    """Sums over blocks of 2 x 2 x 2 cells."""
+    a = np.pad(a, [(0, n % 2) for n in a.shape])
+    return a.reshape([k for n in a.shape for k in (n // 2, 2)]).sum((1, 3, 5))
+
+
+def doubled(a: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
+    """What is known of blocks of 2 x 2 x 2 cells, for all cells: straight lines between the middles of the blocks."""
+    for axis, (few, many) in enumerate(zip(a.shape, shape)):
+        at = np.clip((np.arange(many) + 0.5) / 2 - 0.5, 0, few - 1)
+        low = at.astype(int)
+        share = (at - low).astype(np.float32).reshape([-1 if k == axis else 1 for k in range(len(shape))])
+        a = np.take(a, low, axis) * (1 - share) + np.take(a, np.minimum(low + 1, few - 1), axis) * share
+    return a
+
+
+def carried_over(values: np.ndarray, known: np.ndarray) -> np.ndarray:
+    """Values that are known in some places only, for all others too: they are taken from coarser and coarser copies, each of
+    which has fewer holes. values: 0 where nothing is known; known: 1 where something is, otherwise 0."""
+    if max(values.shape) <= 2:
+        return np.full(values.shape, values.sum() / max(known.sum(), 1), np.float32)
+    return (values + COARSER * doubled(carried_over(halved(values), halved(known)), values.shape)) / (known + COARSER)
+
+
+def corrected(windings: Windings, strip: np.ndarray) -> Windings:
+    """The windings with the numbers that the sheets give them. The maps know well which way the sheets run, but not so well
+    how many there are, and so their numbers may be some turns too high at one end of the scroll and too low at the other.
+    How much they are off shows wherever a turn is known, and is carried over to all places in between.
+    strip: z, y, x of places on one strip of papyrus, in voxels, and the turn that each of them is on, counted from the inner
+    end of the strip [n, 4]. How many turns there are further in, the maps have to say."""
+    if not len(strip):
+        return windings
+    cells = windings.cells(strip[:, :3])
+    more = strip[:, 3] - map_coordinates(windings.numbers, cells.T, order=1, mode="nearest")
+    more += max(round(float(np.median(-more[strip[:, 3] < strip[:, 3].min() + INNER]))), 0)
+    values, known = np.zeros((2, *windings.numbers.shape), np.float32)
+    cell = np.clip(np.round(cells).astype(int), 0, np.array(values.shape) - 1)
+    cell, which = np.unique(np.ravel_multi_index(cell.T, values.shape), return_inverse=True)
+    values.flat[cell], known.flat[cell] = np.bincount(which, more) / np.bincount(which), 1
+    return replace(windings, numbers=windings.numbers + carried_over(values, known))

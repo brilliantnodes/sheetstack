@@ -13,7 +13,7 @@ from sheetstack.follow import put_together, steps
 from sheetstack.pipeline import read_cells
 from sheetstack.straighten import slopes
 from sheetstack.surface import cells, continue_over_holes, normals, quad_areas, read_tifxyz, refine, spread, write_tifxyz
-from sheetstack.volume import Volume
+from sheetstack.volume import Volume, prediction
 
 
 def test_volume_gives_the_voxels_that_are_there(tmp_path):
@@ -54,6 +54,20 @@ def test_what_a_volume_forgot_or_could_not_fetch_is_fetched_again(tmp_path, monk
     assert len(volume.data)
     volume.forget(0)
     assert not len(volume.data) and (volume.layers(points, normal, 2) == found).all()
+
+
+def test_a_phase_map_is_asked_like_a_prediction(tmp_path):
+    z = np.arange(40) * 2 + 0.5  # voxels twice as large; a sheet every 12 voxels, the first one at 0
+    phase = np.round(255 * (0.5 + 0.5 * np.cos(2 * np.pi * z / 12))).astype(np.uint8)
+    address = write_zarr(str(tmp_path / "phase"), np.broadcast_to(phase[:, None, None], (40, 20, 20)).copy(), 16)
+    volume = prediction(address, 2)
+    assert list(volume.shape) == [80, 40, 40]
+    at = np.array([[36.0, 20, 20], [42, 20, 20]])  # on a sheet, and half way to the next one
+    layers = volume.layers(at, np.broadcast_to([1.0, 0, 0], at.shape), 6)
+    assert set(np.unique(layers)) == {0, 255}
+    assert (layers[5:8] == 255).all(0).tolist() == [True, False] and (layers[5:8] == 0).all(0).tolist() == [False, True]
+    assert 3 <= (layers[:12, 0] > 0).sum() <= 5  # of the 12 voxels from one sheet to the next, as in a prediction
+    assert isinstance(prediction(address), Volume)  # without the second number it is one
 
 
 def test_a_missing_volume_is_said_so(tmp_path):
@@ -194,6 +208,28 @@ def test_maps_are_found_in_the_public_bucket(monkeypatch):
         opendata.find("PHerc0800", "2024")
     with pytest.raises(ValueError, match="no surface prediction in the public data"):
         opendata.find("PHerc9999")
+
+
+def test_a_phase_map_is_found_where_there_is_no_prediction(monkeypatch):
+    wave, scans = "{}-lasagna-20260625120000-L2", ("20251217075048", "20260102150214", "20250728140407")
+    volumes = [f"{scan}-{um}um-0.2m-78keV-masked.zarr" for scan, um in zip(scans, ("2.399", "2.403", "9.362"))]
+    maps = "PHerc0139/representations/predictions/"
+    bucket = {
+        maps + "surfaces/": ["20250728140407-surface-20260413222639-surface-m7-L0-th0.2.zarr"],
+        maps + "lasagna/": [wave.format(scan) for scan in scans[:2]],
+        "PHerc0139/volumes/": volumes,
+    }
+    for scan, levels in zip(scans, (["3", "4", "5"], [])):
+        bucket[f"{maps}lasagna/{wave.format(scan)}/"] = ["las_cos.ome.zarr", "las_grad_mag.ome.zarr"][len(levels) == 0 :]
+        bucket[f"{maps}lasagna/{wave.format(scan)}/las_cos.ome.zarr/"] = [*levels, ".zattrs"]
+    monkeypatch.setattr(opendata, "inside", lambda folder: bucket.get(folder, []))
+    a = opendata.find("PHerc0139", scans[0])  # its finest level is twice as coarse as a prediction would be
+    assert a.larger == 2 and a.prediction.endswith("las_cos.ome.zarr/3") and a.phase.endswith("las_cos.ome.zarr/4")
+    assert a.finer == 4 and a.voxel_um == pytest.approx(9.596) and a.scan.endswith(volumes[0] + "/4")
+    a = opendata.find("PHerc0139")  # the one scan with a prediction goes first
+    assert a.larger == 0 and a.prediction.endswith("surface-m7-L0-th0.2.zarr/0") and a.scan.endswith(volumes[2] + "/2") and a.phase is None
+    with pytest.raises(ValueError, match="no phase map that could stand in"):
+        opendata.find("PHerc0139", scans[1])
 
 
 def test_spread_is_the_reverse_of_cells():

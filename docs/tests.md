@@ -1,6 +1,6 @@
 # How sheetstack was tested
 
-Nobody knows the true course of every sheet in a closed scroll. So the sheets were checked in nine ways that fail for different reasons.
+Nobody knows the true course of every sheet in a closed scroll. So the sheets were checked in eleven ways that fail for different reasons.
 
 1. [Scroll 1](#1-scroll-1-papyrus-checked-by-hand): a long piece of papyrus that people checked, and next to it the inputs the organisers have made for their own unrolling so far.
 2. [Traced turns](#2-traced-turns-pherc-139) of PHerc. 139, a scroll that has been unrolled over long stretches.
@@ -10,7 +10,9 @@ Nobody knows the true course of every sheet in a closed scroll. So the sheets we
 6. [Small clean surfaces](#6-small-clean-surfaces-atlas-15k) of a third team.
 7. [Two runs](#7-two-runs-that-know-nothing-of-each-other) that know nothing of each other and have to find the same sheets.
 8. [The turns of the strip](#8-the-turns-of-the-strip): the pages of a scroll follow one strip of papyrus round it again and again, and it has to be one sheet further every time.
-9. [A made-up scroll](#9-a-made-up-scroll) in which everything is known.
+9. [The turns of Scroll 1](#9-the-turns-of-scroll-1): the same count of turns, held against the 48 turns that people checked.
+10. [Scroll 4](#10-scroll-4-the-first-one-that-was-read-from-end-to-end): the published strip that was read, line after line, from one end to the other.
+11. [A made-up scroll](#11-a-made-up-scroll) in which everything is known.
 
 And for the eye: [one place of every scroll](#one-place-of-every-scroll), across the sheets and flat, chosen by a rule and not by us.
 
@@ -59,7 +61,7 @@ Two places of one surface, some way apart. Are they on the same turn? In bracket
 | nearest sheet | 65.2 % (58,610) | 49.1 % (40,327) | 39.7 % (26,742) | 22.3 % (19,227) | 16.5 % (12,204) | – |
 | **sheetstack, everywhere** | 97.3 % (453,089) | 95.1 % (304,549) | 93.2 % (184,754) | 90.1 % (120,145) | 88.2 % (70,535) | 98.5 % (200,987) |
 | **sheetstack, two places in one certain part** | 99.5 % (323,743) | 99.3 % (201,418) | 99.6 % (111,239) | 99.1 % (60,542) | 98.7 % (28,010) | 99.6 % (151,359) |
-| **patches of `sheetstack-spiral`** | 99.6 % (314,147) | 99.4 % (192,397) | 99.7 % (103,292) | 99.3 % (52,325) | 98.7 % (21,786) | – |
+| **patches of `sheetstack-spiral`** | 99.6 % (314,120) | 99.4 % (192,397) | 99.7 % (103,292) | 99.3 % (52,325) | 98.7 % (21,786) | – |
 | the organisers' fibre traces | 91.1 % (70,890) | 91.5 % (53,590) | 91.5 % (39,107) | 92.2 % (23,064) | 92.9 % (15,572) | – |
 
 How far can the numbers be trusted that `sheetstack-start` gives the windings? They count 94 % of the turns that people counted, and drift by 5 turns over the 4.3 cm of height of the checked papyrus. Apart from that they are off by half a turn at the median place, and by less than 1.3 turns at nine places in ten. That papyrus lies in the inner two thirds of the scroll. The organisers' winding inference covers all of it. Next to it, our numbers run up to 10 % too slowly between turns 20 and 60 and too fast beyond turn 70, by up to one half in the loose outermost windings. The two errors cancel: from the middle to the outermost winding we count 125, where the inference finds about 120.
@@ -77,7 +79,7 @@ Two places above each other, with a note that says how many turns lie between th
 
 The notes made by hand are the organisers' own, 300 in all; that they fit the checked surface shows that the comparison itself works. The winding inference and our notes are meant for different uses. The inference covers the whole scroll, and the fit averages over millions of its numbers, so it can bear a wrong one. Ours are fewer, sit where the papyrus can be told apart, and can be taken at their word. Choosing the easy places does not explain the difference: beside the sheets that `sheetstack` is certain of, the inference is right no more often than elsewhere. Their model was trained on this scroll, among others, and started from a fit that already existed. The surface prediction that `sheetstack` reads was made by a model of the organisers too, and we do not know whether it has seen this scroll in its training.
 
-What `sheetstack-spiral` says about the scroll as a whole can be compared with the organisers' input too. The middle line runs 0.35 mm from theirs at the median height, and less than 0.92 mm at nine heights of ten. The outermost winding lies 0.22 mm from theirs at the median place and less than 0.56 mm at nine places of ten, wherever both are there; one turn is 0.2 mm. The scroll winds the way they say. We count 125 windings, they 130. Most of that lies in the very middle: the innermost winding that people have numbered in this scroll is their tenth and our third, so they begin to count where we see no papyrus any more.
+What `sheetstack-spiral` says about the scroll as a whole can be compared with the organisers' input too. The middle line runs 0.35 mm from theirs at the median height, and less than 0.93 mm at nine heights of ten. The outermost winding lies 0.23 mm from theirs at the median place and less than 0.57 mm at nine places of ten, wherever both are there; one turn is 0.2 mm. The scroll winds the way they say. We count 125 windings, they 130. With the sheets of the [whole band](#9-the-turns-of-scroll-1), whose turns correct the numbers from the maps, it is 129.
 
 ```bash
 sheetstack-start rough/PHercParis4 --scroll PHercParis4 --surface-voxel-um 9.6 \
@@ -99,19 +101,19 @@ Two places of one sheet, some way apart. Are they on the same turn?
 |---|---|---|---|---|---|
 | rough | 68 % | 53 % | 40 % | 46 % | 40 % |
 | nearest sheet | 57 % | 42 % | 31 % | 35 % | 29 % |
-| **sheetstack, everywhere** | 92 % | 88 % | 84 % | 80 % | 80 % |
-| **sheetstack**, two places in one certain part | 97 % | 96 % | 95 % | 94 % | 95 % |
+| **sheetstack, everywhere** | 92 % | 87 % | 84 % | 80 % | 79 % |
+| **sheetstack**, two places in one certain part | 97 % | 96 % | 95 % | 94 % | 94 % |
 
-The certain parts cover 66 % of the area. Place by place, 1 cm apart:
+The certain parts cover 60 % of the area. Place by place, 1 cm apart:
 
 | turn | 27 | 33 | 37 | 39 | 50 | 55 | 58 |
 |---|---|---|---|---|---|---|---|
-| rough | 48 % | 36 % | 21 % | 67 % | 33 % | 31 % | 42 % |
+| rough | 48 % | 35 % | 21 % | 67 % | 33 % | 31 % | 42 % |
 | nearest sheet | 40 % | 21 % | 22 % | 59 % | 29 % | 24 % | 37 % |
-| **sheetstack, everywhere** | 91 % | 55 % | 83 % | 95 % | 92 % | 88 % | 77 % |
-| **sheetstack**, one certain part | 97 % | 81 % | 95 % | 98 % | 97 % | 95 % | 92 % |
+| **sheetstack, everywhere** | 90 % | 57 % | 82 % | 95 % | 92 % | 87 % | 76 % |
+| **sheetstack**, one certain part | 97 % | 81 % | 95 % | 98 % | 97 % | 95 % | 91 % |
 
-Only what lies on a traced turn (nearer than 4 voxels) can be judged: 60 % of the rough surface, 72 % of the nearest-sheet surface, 78 % of all our sheets and 85 % of the certain parts. At some spots two of the published turns run into each other, and beyond such a spot the count is off by one for every method alike. If every place nearer than 0.4 mm to such a spot is left out, and the most crushed papyrus goes with it, the four lines read 50, 40, 97 and 99 % at 1 cm.
+Only what lies on a traced turn (nearer than 4 voxels) can be judged: 60 % of the rough surface, 72 % of the nearest-sheet surface, 76 % of all our sheets and 85 % of the certain parts. At some spots two of the published turns run into each other, and beyond such a spot the count is off by one for every method alike. If every place nearer than 0.4 mm to such a spot is left out, and the most crushed papyrus goes with it, the four lines read 50, 41, 96 and 99 % at 1 cm.
 
 ## 3. Ink: PHerc. 139
 
@@ -252,7 +254,7 @@ Left out are 22,315 places and 252,728 pairs that link two strips, which `sheets
 python compare/two_runs.py sheets/PHerc0125 sheets/PHerc0211 sheets/PHerc0800 sheets/PHerc0813
 ```
 
-**Pages against the traced turns.** On turns 27, 37, 39 and 50 of PHerc. 139 three windows were cut out, 7.5 mm tall and overlapping by 1.9 mm like the public surfaces, and each was pushed off by another piece of the measured error. `sheetstack` ran on each, `sheetstack-join` put the results together. The strips go round the scroll up to 8 times. Held against the published turns, 93.7 % of 281,374 certain places have the right number of turns, and of 74,445 pairs of places 1 cm apart that come from two different windows, 92.0 % are on one turn. Without the places near spots where two published turns run into each other the numbers are 97.9 % and 97.1 %. Where certain parts of two windows, or both ends of one, lie on each other, the count says the same at 60,201 grid points and something else at 176; 309 link strips that were not joined.
+**Pages against the traced turns.** On turns 27, 37, 39 and 50 of PHerc. 139 three windows were cut out, 7.5 mm tall and overlapping by 1.9 mm like the public surfaces, and each was pushed off by another piece of the measured error. `sheetstack` ran on each, `sheetstack-join` put the results together. The strips go round the scroll up to 8 times. Held against the published turns, 94.0 % of 281,324 certain places have the right number of turns, and of 74,220 pairs of places 1 cm apart that come from two different windows, 92.6 % are on one turn. Without the places near spots where two published turns run into each other the numbers are 98.1 % and 97.6 %. Where certain parts of two windows, or both ends of one, lie on each other, the count says the same at 60,182 grid points and something else at 76; 416 link strips that were not joined.
 
 ![The strip of papyrus around turn 37 of PHerc. 139](pherc139/page_turn37.jpg)
 
@@ -266,25 +268,167 @@ python compare/across.py PHerc0139 pages/turn37 page_turn37.jpg --flat page001 -
 
 A scroll is one long strip of papyrus, and `sheetstack-join` cuts it into pages that say of every place on which turn it lies. A small mistake grows there: a strip that slips to the neighbouring sheet once is on the wrong sheet from there on, in every turn that follows. KOLLEMA's crops show it. The strip comes through a crop once in every turn, and each time its sheet must have the next number. Which number belongs to which turn, and whether the numbers rise or fall outwards, is free in every crop.
 
-| | rough surfaces | turns of its longest strip | crops | places on the turn that the pages say | the next turn on the next sheet | over gaps: as many sheets | more | fewer |
-|---|---|---|---|---|---|---|---|---|
-| PHerc. 332 | 209 | 48 | 133 | 89.7 % of 38,231 | 572 of 574 | 73 | 7 | 49 |
-| PHerc. 125 | 150 | 20 | 291 | 97.0 % of 50,332 | 648 of 659 | 66 | 5 | 15 |
-| PHerc. 211 | 51 | 10 | 329 | 97.4 % of 55,355 | 687 of 702 | 31 | 2 | 6 |
-| PHerc. 800 | 41 | 8 | 404 | 98.3 % of 74,794 | 1,020 of 1,033 | 59 | 7 | 2 |
-| PHerc. 813 | 18 | 5 | 47 | 100.0 % of 7,252 | 86 of 86 | 2 | 0 | 0 |
-| all | | | 1,204 | 96.4 % of 225,964 | 3,013 of 3,054 | 231 | 21 | 72 |
+| | rough surfaces | turns of its longest strip | crops | places on the turn that the pages say | the next turn on the next sheet | step by step | over gaps: as many sheets | more | fewer |
+|---|---|---|---|---|---|---|---|---|---|
+| PHerc. 332 | 430 | 60 | 138 | 86.9 % of 41,829 | 630 of 637 | 38 of 38 | 74 | 2 | 72 |
+| PHerc. MANB | 661 | 45 | 582 | 89.4 % of 250,748 | 3,610 of 3,779 | 41 of 41 | 268 | 25 | 209 |
+| PHerc. 125 | 152 | 18 | 295 | 93.7 % of 54,909 | 717 of 736 | 17 of 17 | 67 | 21 | 11 |
+| PHerc. 211 | 51 | 10 | 323 | 97.4 % of 55,432 | 695 of 710 | 6 of 6 | 29 | 2 | 6 |
+| PHerc. 800 | 458 | 75 | 917 | 90.8 % of 329,981 | 4,887 of 5,074 | 68 of 69 | 408 | 65 | 66 |
+| PHerc. 813 | 20 | 4 | 51 | 100.0 % of 7,621 | 92 of 92 | 4 of 4 | 2 | 0 | 0 |
+| all | | | 2,306 | 90.9 % of 740,520 | 10,631 of 11,028 | 174 of 175 | 848 | 115 | 364 |
 
-*Places*: certain places in crops through which the strip comes twice or more, and the share of them whose number is the one their turn asks for. *Next turn*: how many times the next turn of the strip is on the next sheet, crop by crop. *Over gaps*: from one certain turn to another with turns in between that are not certain there; KOLLEMA may count as many sheets as the pages, or more, or fewer. Where it counts more, the pages are wrong. Where it counts fewer, they may be, or sheets are torn away there or too crushed to be told apart.
+*Places*: certain places in crops through which the strip comes twice or more, and the share of them whose number is the one their turn asks for. *Next turn*: how many times the next turn of the strip is on the next sheet, crop by crop. *Step by step*: the same question, asked once for every step from one turn to the next. Here all crops that show the step vote, three or more, and the column says how many steps the vote finds right. A single crop can be off because a sheet has split there, or because KOLLEMA lost one. A turn that the count had missed would be missing all the way round the scroll, in every crop. *Over gaps*: from one certain turn to another with turns in between that are not certain there; KOLLEMA may count as many sheets as the pages, or more, or fewer. Where it counts more, the pages are wrong. Where it counts fewer, they may be, or sheets are torn away there or too crushed to be told apart.
 
-[The step-by-step page](scroll3.md) unrolls all of PHerc. 332, from the public maps alone. In the others, the public surfaces cover only a part of every fifth to twentieth turn, so their strips have wide gaps. The count of turns was worked out on PHerc. 332, with this table in sight: how much must speak for joining two groups of tiles was chosen on it. In the other four it was counted once, afterwards, and only one thing was changed since: where the sheets do not tell which way a scroll winds, the count had guessed it, and now it asks the public catalogue. That gave PHerc. 813 another strip. The first one had 75 steps of 75 right.
+PHerc. 332 and MANB were unrolled as a whole, from the public maps alone, the first of them [step by step on a page of its own](scroll3.md). Of PHerc. 800 a band 3.3 cm tall was done the same way. In the others, the public surfaces cover only a part of every fifth to twentieth turn, so their strips have wide gaps.
+
+*Is this an unseen test?* Not everywhere. The count of turns was worked out on PHerc. 332, with this table in sight: how much must speak for joining two groups of tiles was chosen on it. PHerc. 125, 211, 800 and 813 were counted once, afterwards. For version 1.1 the count was changed after a look at [Scroll 4](#10-scroll-4-the-first-one-that-was-read-from-end-to-end) and at the first half of MANB. The middle line now stays on the inner side of the innermost sheets. A stack that turns back on its way round the scroll is cut in two where it does. And when all tiles are joined, every link is asked once more: a region moves by one turn if its links fit better then. PHerc. 125, 211, 800 and 813 were not looked at for this. In these four together version 1.0 had the next turn on the next sheet 2,441 times of 2,480 (98.4 %), and version 1.1 has it 2,604 times of 2,654 (98.1 %, PHerc. 800 without its band): more turns are linked there, and the count is no better than before. On the first half of MANB, where the old count and the new one ran on the same sheets, it was 1,338 times of 1,566 (85.4 %) with the old one and 1,661 times of 1,760 (94.4 %) with the new one.
+
+*PHerc. MANB, by area the largest of these strips.* All 41 steps that three crops or more show are right. Single crops say otherwise 169 times of 3,779, and mostly they have two sheets where the pages have one turn. Papyrus that has split into layers looks like that, and so does a turn that was missed. Over gaps KOLLEMA counts fewer sheets than the pages 209 times of 502. About two thirds of these cases lie between turns 5 and 15, near the crushed middle of the scroll. There the pages may count turns that do not exist, so take the numbers across the gaps of that part as a guess.
+
+![Two pages of PHerc. MANB laid flat, the upper one nearly whole, the lower one with many gaps](pages_manb.jpg)
+
+*Two of the ten pages of this strip, each about 36 cm wide. Above, turns 28.7 to 32.5. Below, turns 9.0 to 15.6, nearer to the crushed middle. Bright: certain. Darker: not certain. Black: gone, or not to be made out.*
 
 ```bash
 curl -LO https://github.com/AndreasHad04/kollema/releases/latest/download/labels_PHerc0332.zip
 python compare/pages.py labels_PHerc0332.zip pages/PHerc0332
 ```
 
-## 9. A made-up scroll
+## 9. The turns of Scroll 1
+
+KOLLEMA's crops are small, and its numbers were made by a computer. The checked piece of Scroll 1 from [section 1](#1-scroll-1-papyrus-checked-by-hand) is one surface that goes round the scroll 48 times, and people followed it. So it can say what no crop can: is the count of turns still right after ten turns, or after forty?
+
+`sheetstack-start` drew 327 rough surfaces through a band of Scroll 1 that is 4.8 cm tall, from the fifth turn to the outermost, from the public maps alone. Out of their sheets `sheetstack-join` made one strip that goes round the scroll 94 times. It is 7.1 m long, and 1,694 cm² of it are certain. 920,068 of its certain places lie on the checked piece, on all 48 turns of it, and **99.3 % of them have the right count.** (One number is free: where the count begins.)
+
+Two of these places, some turns apart on the checked piece. Are they as many turns apart on our strip?
+
+| one turn | 2 to 4 | 5 to 9 | 10 to 19 | 20 to 47 |
+|---|---|---|---|---|
+| 98.5 % | 98.4 % | 98.4 % | 98.5 % | 98.7 % |
+
+So the count does not get worse on its way through the scroll. It had not been held against this piece before; the numbering of the windings, from which the rough surfaces come, was partly worked out on it.
+
+![A plane across Scroll 1 with the strip of 94 turns drawn in, and a part of it enlarged](scroll1/plane.jpg)
+
+*The strip in a plane across the scroll at height 15,300, with a part of it enlarged. The colour comes back after every five turns. Thin or dark: not certain.*
+
+![Two columns of Greek writing on the strip through Scroll 1](scroll1/passage.jpg)
+
+*Two columns of the text for which the 2023 Grand Prize was awarded, on turns 23 to 26 of our strip. They begin with* "…νοφάντωι τοιούτους, ὃ καὶ ὑπ’ ἄλλων δοκεῖ γείνεσθαι" *and* "…λει παρὰ τὰ δαψιλῆ. θεωρηθήσεται δὲ τὰ τοιαῦθ’ οὕτωι πολλάκις"*; the organisers' [announcement](https://scrollprize.org/grandprize) has their picture of the same columns, a transcription and a translation. The ink is the organisers' three-dimensional ink map (CC BY-NC 4.0). That map knows nothing of sheets: where a strip slips to the next one, the line breaks off and another begins. Paler: not certain.*
+
+**The input for the spiral fit** that `sheetstack-spiral` made from the same sheets holds 4,724 patches with 2,701 cm² and 15,259 notes. On the checked piece, two places of one patch are on the same turn in 99.6 % of all cases, 2 mm apart as well as 3 cm, and the number of turns between two points of a note is right for 99.1 % of 15,269 pairs. ([Section 1](#1-scroll-1-papyrus-checked-by-hand) has the same questions for the organisers' own inputs.) It counts 129 windings from the middle to the outermost one, the organisers 130.
+
+**Further out** nobody has checked the papyrus. But the organisers have unrolled all of Scroll 1 with their spiral fit, in July 2026 and again in September. [compare/unrolled.py](../compare/unrolled.py) looks up the certain places of our strip on both and compares the numbers of their turns, two by two:
+
+| our turns | places | ours and July | ours and September | July and September |
+|---|---|---|---|---|
+| 4 to 19 | 42,319 | 99.5 % | 97.4 % | 97.2 % |
+| 20 to 35 | 74,730 | 99.6 % | 97.4 % | 97.4 % |
+| 36 to 51 | 73,999 | 94.5 % | 93.3 % | 91.8 % |
+| 52 to 58 | 25,634 | 86.6 % | 81.9 % | 76.8 % |
+| 59 to 74 | 31,467 | 8.6 % | 57.7 % | 11.5 % |
+| 75 to 94 | 48,519 | 0.0 % | 0.7 % | 30.9 % |
+
+Up to turn 51, which is about as far as the checked piece goes, our strip agrees with each of the two a little better than they agree with each other. Around turn 60 the papyrus is folded and torn, and beyond it the three counts are one to three turns apart. Which of them is right out there, if any is, we cannot say.
+
+```bash
+sheetstack-start rough/band --scroll PHercParis4 --surface-voxel-um 9.6 \
+    --height $(seq 12900 600 17100) --turn $(seq 5 3 86) --longest 8
+ls -d rough/band/* | xargs -P 4 -I{} \
+    sheetstack {} sheets/band --scroll PHercParis4 --surface-voxel-um 9.6 --threads 1 --new
+sheetstack-join sheets/band pages/band
+python compare/scroll1.py scroll1 pages=pages/band --rays 0 --traces 0
+python compare/unrolled.py pages/band unrolled
+python compare/across.py PHercParis4 pages/band plane.jpg --height 15300 --width 1800 --line 2 \
+    --zoom 4550 4800 5150 5750 --surface-voxel-um 9.6
+python compare/writing.py pages/band/page017 passage.jpg --from 7.7 --to 23.2
+```
+
+## 10. Scroll 4, the first one that was read from end to end
+
+The organisers unrolled PHerc. 1667 and [read it](https://scrollprize.org/firstscroll). Their papyrus is published as one surface that goes round the scroll 31 times, 1.46 m long. A person held it against the scan and corrected it, and papyrologists read 22 columns on it, line after line. So it is on its sheet nearly everywhere, from one end to the other, and no other reference is as long.
+
+### The sheets
+
+We came to this scroll last, and its sheets were made with the settings of all other scrolls. Its scan has no public surface prediction, so the phase map stood in for it: a place where the map says that a sheet is less than a sixth of the way off counts as a yes. That gives bands as thick as those of a prediction; the limit was set on PHerc. 332 and MANB. How good is the stand-in? PHerc. 332 has both maps, and on six surfaces there we tried both. Of the places 1 mm apart, 93.2 % are on the same [numbered sheet](#4-numbered-sheets-kollema) with the phase map and 96.7 % with the prediction; of the rough surfaces, 58.1 %. With the phase map a third less is certain, and what is certain is as right as before: 1,633 places of 1,633, against 2,195 of 2,205.
+
+The rough surfaces came from `sheetstack-start`, in two rounds; what the [second](#the-second-round) is for comes below. This is the first, with 88 of them:
+
+| | 2 mm | 5 mm | 1 cm | 2 cm | 3 cm | two neighbouring sheets: one turn apart? |
+|---|---|---|---|---|---|---|
+| rough | 64.0 % (166,559) | 43.3 % (106,992) | 31.3 % (58,028) | 19.9 % (41,398) | 18.2 % (30,554) | – |
+| nearest sheet | 66.0 % (597,196) | 44.9 % (407,279) | 31.8 % (239,990) | 20.7 % (169,115) | 17.3 % (121,623) | – |
+| **sheetstack, everywhere** | 92.8 % (3,171,040) | 89.1 % (2,095,335) | 85.5 % (1,081,813) | 77.1 % (707,937) | 70.2 % (526,007) | 94.3 % (1,485,869) |
+| **sheetstack, certain parts** | 99.2 % (1,222,927) | 99.1 % (625,097) | 99.2 % (260,685) | 99.2 % (111,050) | 99.1 % (56,021) | 98.2 % (621,085) |
+
+*Two places of one surface on the same turn?*, at five distances, and whether two neighbouring sheets are one turn apart. In brackets the number of pairs. The nearest-sheet surface was made with the phase map, too.
+
+### The strip
+
+`sheetstack-join` put the 293 stacks of both rounds together to one strip that goes round the scroll 38 times. It is 1.64 m long, 497 of its 740 cm² are certain, and it is cut into 5 pages. 400 cm² of what is certain lie on the published strip, spread over 30 of its 31 turns; that is 33 % of its area. **98.2 % of these places have the right count of turns.** (One number is free: where the count begins.)
+
+Two of these places, some turns apart on the published strip. Are they as many turns apart on ours?
+
+| one turn | 2 to 4 | 5 to 9 | 10 to 19 | 20 to 30 |
+|---|---|---|---|---|
+| 97.6 % | 97.4 % | 97.0 % | 95.0 % | 88.8 % |
+
+Nearly all of the others are off by one turn, and half of them lie in two places. On the seven outermost turns of the published strip, where little papyrus is left and little of ours is certain, 88 % are right. In the core near the lower end, a block is off by one turn (see below). Everywhere else 99.0 % are right. What nothing links to the strip came out as two small ones, with 1.2 and 0.9 cm² of certain papyrus.
+
+This is no unseen test. The count of turns was [changed](#8-the-turns-of-the-strip) after a look at this scroll. The count of version 1.0 had left one certain place in twenty out of the longest strip, on a second one, and had 98.3 % right on the first round of sheets, where there are 98.7 % now. Shreds are left out since then, too: places of a page with hardly anything shown around them, less than a thousandth of what was certain.
+
+![Four columns of PHerc. 1667, above on the published strip, below on that of sheetstack: the same letters, line by line](scroll4/columns.jpg)
+
+*The same columns twice. Above on the published strip, below on that of `sheetstack`. The writing is the organisers' published ink, on both: every place of ours shows the ink of that place of their surface which lies within 77 micrometres of it. On another turn there would be other letters, or none. What is not certain is paler.*
+
+**Further in.** The published strip ends 4 mm from the middle of the scroll. Its innermost turn is numbered 11, so its makers knew of more inside. The strip of `sheetstack` goes on for 8 more turns, with 28 cm² of certain papyrus. We know of no reference in there, but in the scan the sheets of the core lie apart, and one can follow them by eye:
+
+![A plane across the core of PHerc. 1667 with the sheets of eight stacks drawn in, down to the last turns](scroll4/core.jpg)
+
+*The core at mid height, 13 mm across. The sheets of the stack `z21344_t005`, and of the seven stacks to which `--plus` went on from it. Where two stacks found the same sheet, two lines lie on each other. Bright: certain.*
+
+**The lower end.** There a large piece of the scroll is broken off, and what is left does not go round any more. What is certain there hangs on the rest of the scroll by few links. On most turns the count is right all the same. On the seven innermost ones of the published strip it is not: there it is one turn off for 72 % of 6,657 places.
+
+### The second round
+
+The first rough surfaces run where the maps count a certain number of windings, and in this scroll the maps count badly: 22 windings from the middle to the last one of which a quarter is left, where there are 35. So those surfaces slip a lot, and whole turns are left out between them. For the second round `sheetstack-start --found` took the turns that had been counted on the sheets of the first and corrected the numbers of all windings with them. On places that were held back, nine of ten corrected numbers are off by less than 0.8 of a turn, and where the turns were known, by less than 0.35. The surfaces drawn from these numbers keep to their turn much better:
+
+| | rough surfaces | two places of a rough surface 1 cm apart: on the same turn | the same for the certain parts of its sheets | certain on the longest strip | on the right turn |
+|---|---|---|---|---|---|
+| first round | 88 | 31.3 % | 99.2 % | 408 cm² | 98.7 % |
+| second round | 118 | 56.5 % | 99.2 % | 405 cm² | 92.1 % |
+| both together | 206 | | | 497 cm² | 98.2 % |
+
+The second round alone is not enough. Its surfaces begin further out than those of the first, which `--plus` took into the core, and on the innermost turns its count slips by one, over 3 cm of height. With the stacks of both rounds the slip is gone. Together they hold 22 % more certain papyrus than the first round alone, and nearly as much of it is on the right turn: 98.2 % of 1,195,399 places, where it was 98.7 % of 1,011,089. The gain is greatest where the scroll is torn: on turns 27 to 29 of the published strip there are 11,284 certain places now, not 2,432, and 82 % of them are right, not 51 %.
+
+### The input for the spiral fit
+
+`sheetstack-spiral` made 2,798 patches with 1,098 cm² of the sheets of both rounds, and 8,428 notes that say how many windings lie between places above each other. Where the published strip knows better, they are held against it: two places 1 cm apart on a patch are on the same turn in 99.5 % of 534,052 pairs, and the number of turns between two places of a note is right for 98.0 % of 22,709 pairs, 99.1 % of those one turn apart and 93 % of those four turns apart. The fit is told that there are 35 windings; further out, less than a quarter of a winding is left. The outer shell is the last of them. It lies on turns 25 and 26 of the published strip, from one end of the scroll to the other; made from the first round alone, it wandered from turn 22 to turn 29.
+
+### Outwards with `--minus`
+
+The walk into the core with `--plus` works outwards too, but less well. From the one stack `z18944_t005` alone, on turns 6 to 10 of the published strip, `--minus` got to turn 24 in eight steps. The last stack has five sheets on five turns in a row, but two turns were skipped on the way, and of 4 cm² only half a cm² was left. Where there is a density map, `sheetstack-start` is the better way.
+
+All sheets of this section, and the strip, come from one command, `sheetstack-scroll PHerc1667 scroll4 --core 8`. Step by step, with the comparisons:
+
+```bash
+sheetstack-start rough/PHerc1667 --scroll PHerc1667
+ls -d rough/PHerc1667/* | xargs -P 4 -I{} \
+    sheetstack {} sheets/PHerc1667 --scroll PHerc1667 --threads 1 --new
+ls -d rough/PHerc1667/*_t005 | xargs -P 4 -I{} \
+    sheetstack {} sheets/PHerc1667 --scroll PHerc1667 --threads 1 --new --plus 8
+sheetstack-start second/PHerc1667 --scroll PHerc1667 --found sheets/PHerc1667
+ls -d second/PHerc1667/* | xargs -P 4 -I{} \
+    sheetstack {} sheets/PHerc1667 --scroll PHerc1667 --threads 1 --new
+sheetstack-join sheets/PHerc1667 pages/PHerc1667
+sheetstack-spiral sheets/PHerc1667 spiral/PHerc1667
+python compare/nearest.py PHerc1667 nearest/PHerc1667 rough/PHerc1667/*
+python compare/published.py strip rough=rough/PHerc1667 nearest=nearest/PHerc1667 \
+    sheets=sheets/PHerc1667 pages=pages/PHerc1667 spiral=spiral/PHerc1667
+```
+
+## 11. A made-up scroll
 
 `tests/made_up.py` draws a small scroll: sheets of uneven thickness and distance, wrinkles, holes in the prediction, sheets that touch. The rough surface in it is on its most common sheet for 42 % of its points, the usual step for 41 %, and every one of the five sheets of `sheetstack` for 100.0 %. The tests run in 50 seconds:
 
@@ -332,19 +476,22 @@ python compare/density.py PHerc0800 labels_PHerc0800.zip
 
 ## Which way does a scroll wind outwards?
 
-The spiral fit has to be told. Where the organisers' catalogue leaves it open, `sheetstack-spiral` reads it off the sheets: where one certain part goes all the way around the scroll, its end lies on the beginning of the next sheet, further out or further in. For twenty scrolls we made the turns 5, 8 and 11 at three heights, and more in some, and asked every stack. In seven of them a certain part goes all the way around. *CW* means, as in the fit, that the distance from the middle grows with atan2(y, x).
+The spiral fit has to be told. Where the organisers' catalogue leaves it open, `sheetstack-spiral` takes the answer from the sheets. It counts the turns twice, as if the scroll wound outwards one way and as if it wound the other way. Nearly all links between the sheets fit both counts. The rest are places where certain parts go all the way around: there a sheet lies on the next one, further out or further in, and only one count agrees. The links have weights, 6 for the surest kind, and the lead of one way over the other must be 10 or more. For twenty scrolls we made the turns 5, 8 and 11 at three heights, and more in some. In ten of them something goes all the way around. *CW* means, as in the fit, that the distance from the middle grows with atan2(y, x).
 
-| scroll | stacks | that say `CW` | that say `ACW` | the catalogue |
+| scroll | rough surfaces | lead of `CW` | lead of `ACW` | the catalogue |
 |---|---|---|---|---|
-| PHerc. 211 | 51 | – | 1 | ACW |
-| PHerc. 332 | 209 | – | 67 | open |
-| PHerc. 343 | 14 | 3 | – | CW |
-| PHerc. 358 | 15 | – | 1 | ACW |
-| PHerc. 1203 | 15 | 2 | – | open |
-| PHerc. 1451 | 8 | 3 | – | open |
-| PHerc. Paris 4 | 37 | 19 | – | CW |
+| PHerc. 211 | 51 | – | 57 | ACW |
+| PHerc. 332 | 209 | – | 10,857 | open |
+| PHerc. 343 | 14 | 209 | – | CW |
+| PHerc. 358 | 15 | – | 36 | ACW |
+| PHerc. 800 | 41 | 14 | – | CW |
+| PHerc. 826 | 13 | – | 6 | ACW |
+| PHerc. 1203 | 15 | 205 | – | open |
+| PHerc. 1447 | 12 | – | 24 | ACW |
+| PHerc. 1451 | 8 | 381 | – | open |
+| PHerc. Paris 4 | 37 | 2,293 | – | CW |
 
-Where the catalogue has an answer, the sheets give the same one: in PHerc. 343 and Paris 4, and also in PHerc. 211 and 358, where only one stack tells, which is not enough for `sheetstack-spiral`.
+Where the catalogue has an answer, the sheets give the same one: in PHerc. 211, 343, 358, 800, 1447 and Paris 4, and also in PHerc. 826, whose lead is too small for `sheetstack-spiral` to take its word. The other ten do not tell: their sheets are certain only here and there.
 
 The catalogue does not name the way itself. It says which end of a scan is the top, and by its rule every scroll shows the same spiral seen from there. So the way a scroll winds also tells its top, and [which way up](../README.md#what-comes-out) a sheet stands. For PHerc. 332, 1203 and 1451 it leaves that open. By what the sheets say, the z axis of the scan runs from the top of the scroll to its bottom in PHerc. 332, and from the bottom to the top in PHerc. 1203 and 1451. [The list of scrolls](scrolls.md) has all answers.
 

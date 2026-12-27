@@ -16,7 +16,7 @@ from .opendata import Addresses
 from .stack import Columns, Fitter, Stack, are_alone, fit
 from .straighten import CELL, best_place, read_layers, slopes, straighten, walk
 from .surface import STEP, at_places, cells, normals, quad_areas, read_tifxyz, refine, spread, without_leaps, write_tifxyz
-from .volume import Volume
+from .volume import Crests, Volume, prediction
 
 REACH = 40  # layers on either side of the straightened surface; up to three times as many where a scroll is wound loosely
 WORTH = 0.15  # a stack is moved as a whole if it holds so much more of the rough surface at another place
@@ -27,7 +27,7 @@ class Maps:
     """The volumes a stack is read from. Only the prediction is needed, on the voxel grid of the surface; the others may
     be coarser copies, and every one of them makes the result better (see README)."""
 
-    prediction: Volume
+    prediction: Volume | Crests
     voxel_um: float
     scan: Volume | None = None
     phase: Volume | None = None
@@ -37,7 +37,7 @@ class Maps:
     @classmethod
     def open(cls, a: Addresses) -> "Maps":
         more = {k: Volume(getattr(a, k)) for k in ("scan", "phase", "density") if getattr(a, k)}
-        return cls(Volume(a.prediction, bits=True), a.voxel_um, finer=a.finer, **more)
+        return cls(prediction(a.prediction, a.larger), a.voxel_um, finer=a.finer, **more)
 
     def coarser(self, volume: Volume) -> int:
         """How many voxels of the prediction one voxel of another volume covers along each side: a power of two."""
@@ -125,10 +125,15 @@ def look_again(maps: Maps, points: np.ndarray, normal: np.ndarray, mask: np.ndar
         stack.heights[i] = height + fitter.centred(found, alone[i])
 
 
+def enough(mask: np.ndarray) -> bool:
+    """Whether there is papyrus on so much of a surface that one can work with it."""
+    return (cells(mask.astype(np.float32), CELL) > 0.5).sum() >= 64
+
+
 def separate(maps: Maps, points: np.ndarray, mask: np.ndarray, count: int = 5, level: float = LEVEL, log=None) -> Result:
     """points, mask: a surface with a point every 4 voxels (see `refine`); count: how many sheets; level: the least chance
     of being right for the parts that are called certain."""
-    if (cells(mask.astype(np.float32), CELL) > 0.5).sum() < 64:
+    if not enough(mask):
         raise ValueError(f"too small: papyrus must cover at least 64 squares of {CELL * STEP} x {CELL * STEP} voxels")
     some = tuple(np.argwhere(mask)[::200].T)
     if maps.prediction.layers(points[some], normals(points)[some], REACH).any(0).mean() < 0.1:
@@ -141,12 +146,15 @@ def separate(maps: Maps, points: np.ndarray, mask: np.ndarray, count: int = 5, l
         if log:
             log(f"moved as a whole by {way:.0f} voxels: there the stack holds {then:.0%} of the rough surface, not {now:.0%}")
         points, mask, distance = along_first(maps, *walk(maps.prediction, points, mask, way, log), log)
+    unbroken = without_leaps(points, mask)
+    if not enough(unbroken):
+        raise ValueError("this surface leaps nearly everywhere: too little of it hangs together")
     normal = normals(points)
     room = int(np.clip(round((count / 2 + 1) * distance), REACH, 3 * REACH))  # for all sheets, and one more on either side
     columns = read_columns(maps, points, normal, mask, room)
     stack = fit(columns, count, log=log)
     look_again(maps, points, normal, mask, stack)
-    result = Result(points, normal, without_leaps(points, mask), columns, stack, chance(stack))
+    result = Result(points, normal, unbroken, columns, stack, chance(stack))
     if maps.scan is not None:
         h, w = columns.papyrus.shape
         inside = result.mask[: h * CELL, : w * CELL]
@@ -202,20 +210,27 @@ def save(result: Result, folder: str, name: str, every: tuple[float, float], tit
     return report
 
 
-def run(surface: str, maps: Maps, folder: str, count: int = 5, every: float | None = None, level: float = LEVEL, log=print) -> tuple[Result, dict]:
-    """The whole way for one tifxyz folder. The sheets get a point every so many voxels, as many as the surface has."""
+def run(surface: str, maps: Maps, folder: str, count: int = 5, every: float | None = None, level: float = LEVEL, log=print, name: str | None = None) -> tuple[Result, dict]:
+    """The whole way for one tifxyz folder. The sheets get a point every so many voxels, as many as the surface has. name:
+    what the stack is called, if not as the surface is. That is for a surface which is a sheet of another stack, and such a
+    sheet is taken whole: what is not certain of it is as good a beginning as any rough surface."""
     start = time.time()
     maps.forget()
-    points, mask, spacing = read_tifxyz(surface, maps.finer)
+    points, mask, spacing = read_tifxyz(surface, maps.finer, whole=name is not None)
     if not mask.any():
         raise ValueError("no point of this surface holds papyrus")
     every = (every / maps.finer,) * 2 if every else spacing
     points, mask = refine(points, mask, spacing)
     result = separate(maps, points, mask, count, level, log)
-    name = os.path.basename(os.path.normpath(surface))
-    with open(os.path.join(surface, "meta.json")) as f:
-        title = json.load(f).get("uuid", name)
+    if name:
+        title = name
+    else:
+        name = os.path.basename(os.path.normpath(surface))
+        with open(os.path.join(surface, "meta.json")) as f:
+            title = json.load(f).get("uuid", name)
     used = {k: getattr(maps, k).address for k in ("prediction", "scan", "phase", "density") if getattr(maps, k) is not None}
+    if isinstance(maps.prediction, Crests):
+        used["larger"] = maps.prediction.larger
     report = save(result, folder, name, every, title, maps.finer, maps=used, seconds=round(time.time() - start))
     if log:
         log(f"{name}: {time.time() - start:.0f} s, certain (cm2) " + ", ".join(f"sheet {k} {v['certain_cm2']:.2f} of {v['area_cm2']:.2f}" for k, v in report["sheets"].items()))

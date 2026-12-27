@@ -23,6 +23,7 @@ from .volume import asked
 BUCKET = "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/"
 WINDS = "z_direction_is_top_to_bottom", "left_handed_coordinates"  # the two facts of the catalogue that tell which way a scroll winds
 PREDICTION = re.compile(r"(\d+)-surface-.*-surface-m7-L(\d)-th0\.2\.zarr")
+WAVES = re.compile(r"(\d+)-lasagna-[^-]*(?:-L(\d))?")
 
 
 @dataclass
@@ -33,6 +34,7 @@ class Addresses:
     phase: str | None = None
     density: str | None = None
     finer: int = 1  # voxels of the full scan, which surfaces are drawn on, along one voxel of the prediction
+    larger: int = 0  # not 0: there is no prediction, and a phase map with voxels so many times larger stands in for it
 
 
 def read(address: str, **options) -> str:
@@ -53,26 +55,33 @@ def find(scroll: str, scan: str | None = None) -> Addresses:
     (such as 20250521135224), needed if there are predictions for several scans."""
     maps = f"{scroll}/representations/predictions/"
     surfaces = {m[1]: (name, int(m[2])) for name in inside(maps + "surfaces/") if (m := PREDICTION.fullmatch(name))}
+    waves = {m[1]: (name, int(m[2] or 0)) for name in sorted(inside(maps + "lasagna/")) if (m := WAVES.fullmatch(name))}
     volumes = {name.split("-")[0]: name for name in inside(f"{scroll}/volumes/") if name.endswith("-masked.zarr")}
-    size = {k: float(re.search(r"-([\d.]+)um-", volumes[k])[1]) for k in surfaces if k in volumes}
+    size = {k: float(re.search(r"-([\d.]+)um-", volumes[k])[1]) for k in {**surfaces, **waves} if k in volumes}
+    first = {k: um for k, um in size.items() if k in surfaces} or size  # one without a prediction has to be asked for, if there is another
     known = ", ".join(f"{k} ({um:g} um)" for k, um in sorted(size.items()))
     if not size:
-        raise ValueError(f"{scroll}: no surface prediction in the public data")
-    if scan is None and len(size) > 1:
-        raise ValueError(f"{scroll}: say with --scan which scan the surface was made on; scans with a surface prediction: {known}")
-    scan = scan or next(iter(size))
+        raise ValueError(f"{scroll}: no surface prediction in the public data, and no phase map that could stand in for it")
+    if scan is None and len(first) > 1:
+        raise ValueError(f"{scroll}: say with --scan which scan the surface was made on; scans with a surface prediction or a phase map: {known}")
+    scan = scan or next(iter(first))
     if scan not in size:
-        raise ValueError(f"{scroll}: no surface prediction for scan {scan}; scans that have one: {known}")
-    name, level = surfaces[scan]
+        raise ValueError(f"{scroll}: no surface prediction for scan {scan}, nor a phase map; scans that have one or the other: {known}")
+    name, level = surfaces.get(scan) or waves[scan]
     out = Addresses(f"{BUCKET}{maps}surfaces/{name}/0", size[scan] * 2**level, f"{BUCKET}{scroll}/volumes/{volumes[scan]}/{level + 2}", finer=2**level)
-    waves = sorted(name for name in inside(maps + "lasagna/") if name.startswith(scan))
-    if waves:
-        folder = f"{maps}lasagna/{waves[-1]}/"
+    if scan in waves:
+        folder = f"{maps}lasagna/{waves[scan][0]}/"
         for name in inside(folder):
             if name.endswith("cos.ome.zarr"):
                 out.phase = f"{BUCKET}{folder}{name}/{level + 2}"
             elif name.endswith("grad_mag.ome.zarr"):
                 out.density = f"{BUCKET}{folder}{name}/{level + 2}"
+    if scan not in surfaces:
+        if out.phase is None:
+            raise ValueError(f"{scroll}: no surface prediction for scan {scan}, and no phase map that could stand in for it")
+        phase = out.phase.rsplit("/", 1)[0]
+        finest = min(int(name) for name in inside(phase[len(BUCKET) :] + "/") if name.isdigit())
+        out.prediction, out.larger = f"{phase}/{finest}", 2 ** (finest - level)
     return out
 
 
@@ -97,6 +106,15 @@ def winds(known: dict) -> str | None:
     scan is the top of the scroll, and whether the scan is a mirror image; and seen from their top, all scrolls wind the same way."""
     top_first, mirrored = (known.get(k) for k in WINDS)
     return None if None in (top_first, mirrored) else "CW" if top_first == mirrored else "ACW"
+
+
+def told(scan: str | None) -> str | None:
+    """Which way the scroll winds outwards by the public catalogue. scan: the address of its scan."""
+    public = re.match(re.escape(BUCKET) + r"(\w+)/volumes/(\d+)", scan or "")
+    try:
+        return winds(facts(*public.groups())) if public else None
+    except (KeyError, requests.RequestException):  # it is not in there yet, or nobody answers
+        return None
 
 
 def middle_of(scroll: str, maps: Addresses) -> str | None:

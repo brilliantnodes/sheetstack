@@ -5,8 +5,8 @@ The spiral fit of the Vesuvius Challenge (https://github.com/ScrollPrize/villa/t
 scroll at once. Two of the things it feeds on are slow to make by hand: small surfaces that stay on one winding, and
 points of which one knows how many windings they are apart. A stack holds both. Its certain parts become patches, and
 every few millimetres the certain sheets above each other are noted down. The fit must also be told which way the scroll
-winds outwards. A stack that has gone once round it shows that: there the end of a sheet lies on the beginning of the next
-one, further out or further in.
+winds outwards. The count of turns shows that: where certain parts go once round the scroll, the sheet lies on the next one
+from there on, further out or further in.
 
     sheetstack-spiral sheets/PHerc0800 spiral/PHerc0800
 
@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from collections import Counter
 from itertools import groupby
 
 import numpy as np
@@ -28,14 +29,12 @@ from scipy.ndimage import binary_dilation, binary_erosion, find_objects, gaussia
 from . import manifest
 from .opendata import Addresses
 from .surface import write_tifxyz
-from .turns import Sheet, meetings, read
+from .turns import CLEAR, Count, Sheet, count_turns, longest_strip, read
 
 EDGE = 2  # grid points: the fit cuts off the outermost one of a patch, so notes keep this far away from the edge
 CALM = 120.0  # voxels: the way around the scroll is smoothed over this distance before its turning is read off
 ROUND = np.pi / 2  # so far a stack must go round the scroll to tell its outside; a shorter piece may lie in a dent
 ALIKE = 3  # a stack that does not tell its outside is taken to lie like the others, if so many tell theirs and all say the same
-ENOUGH = 12  # grid points where the ends of a stack meet, before it says which way the scroll winds
-CLEAR = 2, 0.75  # so many stacks, and this share of all that say something, must agree on the way a scroll winds
 
 
 def pieces(sheet: Sheet) -> list[tuple[tuple[slice, slice], np.ndarray]]:
@@ -69,24 +68,6 @@ def turning(sheets: list[Sheet]) -> float:
     return float(max(found)[1])  # the longer way is the one around the scroll
 
 
-def winds(sheets: list[Sheet], outward: float) -> int:
-    """Which way the scroll winds outwards: 1 = as atan2(y, x) grows, which the fit calls CW, -1 = the other way, ACW, 0 = the
-    stack does not say. It says it only if one certain part goes all the way round the scroll, from the beginning of a sheet
-    to its end; across a gap the count can slip. outward: above zero if the sheets with the higher numbers lie further out."""
-    votes, grid, meet = np.zeros(2, int), sheets[len(sheets) // 2].points, meetings(sheets)
-    for axis, length in enumerate(grid.shape[:2]):
-        y, x = np.moveaxis(grid[..., 1:], (-1, axis), (0, 1))
-        area = np.median((x * np.roll(y, -1, 0) - y * np.roll(x, -1, 0)).sum(0))  # above zero if the angle grows along this axis
-        for (i, j), places in meet.items():
-            further = sheets[j].number - sheets[i].number  # who follows the end of sheet i for one turn gets so many sheets further
-            if abs(further) == 1:
-                here, there, gone = tuple(places[:, :2].T), tuple(places[:, 2:].T), places[:, axis] - places[:, axis + 2]
-                whole = np.any([(s.parts[here] > 0) & (s.parts[here] == s.parts[there]) for s in (sheets[i], sheets[j])], 0)
-                count = (whole & (gone > length / 2)).sum(), (whole & (gone < -length / 2)).sum()  # here sheet i ends, or begins
-                votes += count if further * outward * area > 0 else count[::-1]
-    return int(np.sign(votes[0] - votes[1])) if votes.max() > max(3 * votes.min(), ENOUGH) else 0
-
-
 def notes(sheets: list[Sheet], every: tuple[int, int]) -> list[list[tuple[int, np.ndarray]]]:
     """In every block of so many grid points the place where most sheets in a row are certain: [(number of the sheet,
     point), ...]. A sheet that is not certain ends the row: beyond it the count may be off by one."""
@@ -108,6 +89,23 @@ def notes(sheets: list[Sheet], every: tuple[int, int]) -> list[list[tuple[int, n
     return found
 
 
+def outer_sides(stacks: list[list[Sheet]], count: Count, outside: str | None) -> list[int | None]:
+    """For every stack 1 if its sheets with the higher numbers lie further out, -1 if further in, None if that is not clear.
+    outside: see --outside. If no sheet goes all the way round the middle, the way that a stack goes has to tell it."""
+    if outside:
+        return [{"p": 1, "m": -1}[outside]] * len(stacks)
+    if count.middle:
+        return [side for (_, side), _ in groupby(count.stacks)]
+    turns = [turning(sheets) for sheets in stacks]
+    tell = [int(np.sign(t)) for t in turns if abs(t) >= ROUND]
+    usual = tell[0] if len(tell) >= ALIKE and len(set(tell)) == 1 else None
+    sides = [int(np.sign(t)) if abs(t) >= ROUND else usual for t in turns]
+    for sheets, turned, side in zip(stacks, turns, sides):
+        if side is None:
+            print(f"{sheets[0].surface}: goes round the scroll by {np.degrees(abs(turned)):.0f} degrees only, which does not tell its outside; no notes without --outside", flush=True)
+    return sides
+
+
 def collection(name: str, points: list[tuple[float, np.ndarray]], first: int) -> dict:
     """One VC3D point collection; the winding numbers in it count from an unknown start and rise outwards."""
     return {
@@ -116,6 +114,42 @@ def collection(name: str, points: list[tuple[float, np.ndarray]], first: int) ->
         "metadata": {"winding_is_absolute": False},
         "color": [1.0, 0.6, 0.1],
     }
+
+
+def write_stacks(a: argparse.Namespace) -> tuple[dict, str | None, np.ndarray]:
+    """Patches and notes, from what the command was given -> the report of a stack; and if the sheets tell which way the scroll
+    winds outwards, that way, and places on their longest strip with the turns that they are on."""
+    collections, patches, of_surface, area, points, every_sheet = {}, Counter(), Counter(), 0.0, 1, read(a.sheets, a.only)
+    if not every_sheet:
+        raise SystemExit(f"no sheets in {a.sheets}")
+    every_sheet, _, count = count_turns(every_sheet)
+    stacks = [[s for s, _ in stack] for _, stack in groupby(zip(every_sheet, count.stacks), lambda k: k[1])]
+    for sheets, side in zip(stacks, outer_sides(stacks, count, a.outside)):
+        surface = sheets[0].surface
+        with open(os.path.join(a.sheets, f"{surface}.json")) as f:
+            report = json.load(f)
+        um = report["voxel_um"]
+        for s in sheets:
+            name = f"{surface}_{'pm'[s.number < 0] if s.number else ''}{abs(s.number)}"
+            for window, piece in pieces(s):
+                if piece.sum() * np.prod(s.spacing) * (um * 1e-4) ** 2 >= a.least:
+                    patches[name] += 1
+                    area += write_tifxyz(os.path.join(a.out, "patches", f"{name}_{patches[name]}"), s.points[window], piece, s.spacing, um)["area_cm2"]
+        if side is not None:
+            for note in notes(sheets, tuple(max(2 * EDGE + 1, round(a.every * 1000 / um / step)) for step in sheets[0].spacing)):
+                of_surface[surface] += 1
+                collections[str(len(collections) + 1)] = collection(f"{surface} {of_surface[surface]}", [(side * n, q) for n, q in note], points)
+                points += len(note)
+    os.makedirs(a.out, exist_ok=True)
+    with open(os.path.join(a.out, "relative_windings.json"), "w") as f:
+        json.dump({"vc_pointcollections_json_version": "1", "collections": collections}, f, indent=1)
+    print(f"{patches.total()} patches with {area:.1f} cm2, {len(collections)} notes on {points - 1} points")
+    if count.lead >= CLEAR:
+        sense = "CW" if count.outward == 1 else "ACW"
+        print(f"the scroll winds outwards {sense}: links between sheets that weigh {count.lead:.0f} fit a count of turns that way and not one the other way")
+        return report, sense, longest_strip(every_sheet, count)
+    print("which way the scroll winds outwards is not clear: the links between the sheets fit a count of turns one way as well as the other")
+    return report, None, np.zeros((0, 4))
 
 
 def main():
@@ -128,46 +162,9 @@ def main():
     p.add_argument("--patches-only", action="store_true", help="leave out what says something about the scroll as a whole, such as the middle line and the outermost winding")
     p.add_argument("--outside", choices=("p", "m"), help="the side of the stacks that faces the outside of the scroll (default: the outer side of the way that the sheets go)")
     a = p.parse_args()
-    collections, patches, area, points, ways = {}, 0, 0.0, 1, []
-    every_sheet = read(a.sheets, a.only)
-    if not every_sheet:
-        p.error(f"no sheets in {a.sheets}")
-    stacks = {surface: list(sheets) for surface, sheets in groupby(every_sheet, lambda s: s.surface)}
-    turns = {surface: {"p": np.pi, "m": -np.pi, None: turning(sheets)}[a.outside] for surface, sheets in stacks.items()}
-    tell = [np.sign(t) for t in turns.values() if abs(t) >= ROUND]
-    usual = tell[0] if len(tell) >= ALIKE and len(set(tell)) == 1 else None
-    for surface, sheets in stacks.items():
-        with open(os.path.join(a.sheets, f"{surface}.json")) as f:
-            report = json.load(f)
-        um = report["voxel_um"]
-        spacing = sheets[0].spacing
-        for s in sheets:
-            name = f"{surface}_{'pm'[s.number < 0] if s.number else ''}{abs(s.number)}"
-            for k, (window, piece) in enumerate(pieces(s), 1):
-                if piece.sum() * np.prod(spacing) * (um * 1e-4) ** 2 >= a.least:
-                    meta = write_tifxyz(os.path.join(a.out, "patches", f"{name}_{k}"), s.points[window], piece, spacing, um)
-                    patches, area = patches + 1, area + meta["area_cm2"]
-        outward = np.sign(turns[surface]) if abs(turns[surface]) >= ROUND else usual
-        if outward is None:
-            print(f"{surface}: goes round the scroll by {np.degrees(abs(turns[surface])):.0f} degrees only, which does not tell its outside; no notes without --outside", flush=True)
-            continue
-        ways.append(winds(sheets, outward))
-        for i, note in enumerate(notes(sheets, tuple(max(2 * EDGE + 1, round(a.every * 1000 / um / s)) for s in spacing)), 1):
-            collections[str(len(collections) + 1)] = collection(f"{surface} {i}", [(outward * n, q) for n, q in note], points)
-            points += len(note)
-    os.makedirs(a.out, exist_ok=True)
-    with open(os.path.join(a.out, "relative_windings.json"), "w") as f:
-        json.dump({"vc_pointcollections_json_version": "1", "collections": collections}, f, indent=1)
-    print(f"{patches} patches with {area:.1f} cm2, {len(collections)} notes on {points - 1} points in {a.out}")
-    sense = None
-    for name, says, others in (("CW", ways.count(1), ways.count(-1)), ("ACW", ways.count(-1), ways.count(1))):
-        if says >= max(CLEAR[0], CLEAR[1] * (says + others)):
-            sense = name
-            print(f"the scroll winds outwards {sense}: so say {says} of the {says + others} stacks in which one certain part goes all the way round")
-    if not sense:
-        print(f"which way the scroll winds outwards is not clear: {ways.count(1)} stacks say CW, {ways.count(-1)} ACW")
-    if not a.patches_only:
-        manifest.write(a.out, Addresses(**report["maps"], voxel_um=report["voxel_um"], finer=report["finer"]), sense)
+    report, sense, strip = write_stacks(a)
+    if not a.patches_only:  # by now the sheets are out of the memory, which the whole scroll needs
+        manifest.write(a.out, Addresses(**report["maps"], voxel_um=report["voxel_um"], finer=report["finer"]), sense, strip)
 
 
 if __name__ == "__main__":

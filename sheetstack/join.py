@@ -14,22 +14,20 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 from dataclasses import dataclass, replace
 
 import numpy as np
-import requests
 import tifffile
 from scipy.interpolate import LinearNDInterpolator
-from scipy.ndimage import distance_transform_edt, gaussian_filter, label, map_coordinates, maximum_filter
+from scipy.ndimage import distance_transform_edt, gaussian_filter, label, map_coordinates, maximum_filter, uniform_filter
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import Delaunay
 
 from .even import TORN, directions, lay_flat_graph
-from .opendata import BUCKET, Addresses, facts, winds
+from .opendata import Addresses, told
 from .surface import STEP, at_places, quad_areas, refine, write_tifxyz
-from .turns import CLEAR, ON, Count, Sheet, between, count_turns, read
+from .turns import CLEAR, ON, WAYS, Count, Sheet, between, count_turns, read
 
 AROUND = 15  # grid points: so far around its certain places a sheet is shown on a page
 WIDE = 256  # columns of a page that are drawn at a time
@@ -87,7 +85,7 @@ def cut_out(sheets: list[Sheet], number: list[np.ndarray], mine: list[np.ndarray
         window = tuple(slice(q.min(), q.max() + 1) for q in np.nonzero(shown))
         some = np.argwhere(shown[window][::every, ::every])
         if len(some) and np.ptp(some, axis=0).min() > 1:  # otherwise it is a thin strip left by a cut
-            index.setdefault(i, np.full(shown.shape, -1))[sure] = len(pieces)
+            index.setdefault(i, np.full(shown.shape, -1, np.int32))[sure] = len(pieces)
             corner.append([w.start for w in window])
             own.append(sure[window])
             pieces.append(replace(sheets[i], mask=shown[window], angle=sheets[i].angle[window] + k, **{q: getattr(sheets[i], q)[window] for q in ("points", "normal", "parts", "chance")}))
@@ -118,15 +116,15 @@ def lay_together(sheets: list[Sheet], own: list[np.ndarray], links: list[tuple[i
     missing or a sheet leaps, keeps the distance that it has on the strip; strip: see `laid_out`. What does not hang together
     with anything certain is left out."""
     step, count = every * sheets[0].spacing[0], 0
-    index, points, down, along, place, lean, sure, pairs_ = [], [], [], [], [], [], [], []
+    index, points, down, along, place, lean, sure, turn, pairs_ = [], [], [], [], [], [], [], [], []
     for s, o in zip(sheets, own):
         m = s.mask[::every, ::every]
-        p = s.points[::every, ::every] / step
+        p = s.points[::every, ::every].astype(np.float64) / step
         way = p[..., 0] + 1j * np.interp(s.angle[::every, ::every], *strip) / step
         ahead = [np.gradient(way, axis=k) * v for k, v in ((0, 1), (1, -1j))]  # how the grid leans on the strip
         ahead = sum(q / np.maximum(np.abs(q), 1e-9) for q in ahead)
         first, second = (q.reshape(p.shape) for q in directions(p))
-        for k, q in zip((points, down, along, place, lean, sure), (p, first, second, way, ahead / np.maximum(np.abs(ahead), 1e-9), maximum_filter(o, every)[::every, ::every])):
+        for k, q in zip((points, down, along, place, lean, sure, turn), (p, first, second, way, ahead / np.maximum(np.abs(ahead), 1e-9), maximum_filter(o, every)[::every, ::every], s.angle[::every, ::every])):
             k.append(q[m])
         index.append(np.full(m.shape, -1))
         index[-1][m] = count + np.arange(m.sum())
@@ -138,9 +136,11 @@ def lay_together(sheets: list[Sheet], own: list[np.ndarray], links: list[tuple[i
         k = np.minimum(np.round(meet / every).astype(int), np.array(index[i].shape + index[j].shape) - 1)
         k = np.stack([index[i][k[:, 0], k[:, 1]], index[j][k[:, 2], k[:, 3]]], -1)
         pairs_.append(np.unique(k[(k >= 0).all(1)], axis=0))
-    points, down, along, place, lean, sure, pairs_ = (np.concatenate(q) for q in (points, down, along, place, lean, sure, pairs_))
+    points, down, along, place, lean, sure, turn, pairs_ = (np.concatenate(q) for q in (points, down, along, place, lean, sure, turn, pairs_))
     meets = np.arange(len(pairs_)) >= steps
-    whole = meets | (np.linalg.norm(points[pairs_[:, 1]] - points[pairs_[:, 0]], axis=-1) < TORN)  # no leap to another sheet
+    a, b = pairs_.T
+    whole = meets | (np.linalg.norm(points[b] - points[a], axis=-1) < TORN)  # no leap to another sheet
+    whole &= np.abs(turn[b] - turn[a]) < 0.5  # nor past the middle line
     (a, b), meets = pairs_[whole].T, meets[whole]
     island = connected_components(coo_matrix((np.ones(len(a)), (a, b)), (count, count)))[1]
     p, q = across_gaps(place, sure, island)
@@ -199,11 +199,17 @@ def put_together(sheets: list[Sheet], mine: list[np.ndarray], links: list, every
         leap = mask[a] & mask[b] & (leap | (np.linalg.norm(step, axis=-1) > TORN * sheets[0].spacing[0]))
         open_[a] |= leap & (worth[a] < worth[b])
         open_[b] |= leap & (worth[a] >= worth[b])
-    mask &= ~open_
+    mask = no_shreds(mask & ~open_)
     islands, _ = label(mask, np.ones((3, 3)))
     mask &= np.isin(islands, islands[certain & mask])
     certain &= mask
     return Page(points, mask, certain, np.where(certain, chance, 0), source, turn, sheets, 0)
+
+
+def no_shreds(mask: np.ndarray) -> np.ndarray:
+    """A place stays only if nearly half of the 7 x 7 around it are there. Where pieces of several turns were given the same
+    place, a page is torn between nearly all its points, and what remains of it is not worth showing."""
+    return mask & (uniform_filter(mask.astype(np.float32), 7, mode="constant") > 0.45)
 
 
 def which_way(count: Count, known: bool) -> str:
@@ -226,15 +232,15 @@ def pages(sheets: list[Sheet], least: int = 300, longest: float = 40_000, log=No
         log(which_way(count, bool(outward)))
         same, other, apart = count.links["on"]
         log(f"certain parts of two surfaces lie on each other at {same + other + apart} grid points; at {same} the count of turns says the same, at {other} it does not, and {apart} link strips that are not joined")
-    group, number = (np.append(a, -1) for a in (count.group, count.number))  # the last one for places that are not certain
+    group, number = (np.append(a, -1).astype(np.int32) for a in (count.group, count.number))  # the last one for places that are not certain
     group, number = [group[t] for t in count.tiles], [number[t] for t in count.tiles]
     size = np.bincount(np.concatenate([g[g >= 0] for g in group]))
-    turn = [n + s.angle for n, s in zip(number, sheets)]
+    turn = [(n + s.angle).astype(np.float32) for n, s in zip(number, sheets)]
     long = [np.linalg.norm(np.gradient(s.points, axis=1), axis=-1) / np.maximum(np.abs(np.gradient(s.angle, axis=1)), 1e-12) for s in sheets]
     for order, k in enumerate((k for k in np.argsort(-size, kind="stable") if size[k] >= least), 1):
         mine = [g == k for g in group]
         strip = laid_out(*(np.concatenate([a[m] for a, m in zip(q, mine)]) for q in (turn, long)))
-        way = [np.where(m, np.interp(t, *strip), -1) for t, m in zip(turn, mine)]
+        way = [np.where(m, np.interp(t, *strip), -1).astype(np.float32) for t, m in zip(turn, mine)]
         innermost = np.floor(min((count.outward * t[m]).min() for t, m in zip(turn, mine) if m.any()))
         for begin, end in cuts(np.concatenate([w[m] for w, m in zip(way, mine)]), longest)[:: -count.outward]:
             here = [m & (w >= begin) & (w < end) for w, m in zip(way, mine)]
@@ -292,15 +298,6 @@ def save(page: Page, folder: str, voxel_um: float, maps=None, finer: int = 1) ->
     return meta
 
 
-def told(scan: str | None) -> str | None:
-    """Which way the scroll winds outwards by the public catalogue. scan: the address of its scan."""
-    public = re.match(re.escape(BUCKET) + r"(\w+)/volumes/(\d+)", scan or "")
-    try:
-        return winds(facts(*public.groups())) if public else None
-    except (KeyError, requests.RequestException):  # it is not in there yet, or nobody answers
-        return None
-
-
 def main():
     p = argparse.ArgumentParser(prog="sheetstack-join", description="Put the sheets of many surfaces of one scroll in their places on its long strip of papyrus, and cut it into pages.")
     p.add_argument("sheets", help="folder with the stacks of one scroll, as sheetstack wrote them")
@@ -321,7 +318,7 @@ def main():
         from .pipeline import Maps
 
         maps = Maps.open(Addresses(voxel_um=um, **report["maps"]))
-    outward = {"CW": 1, "ACW": -1}.get(a.outwards or told(scan), 0)
+    outward = WAYS.get(a.outwards or told(scan), 0)
     least, number = a.least / (um * 1e-4) ** 2 / np.prod(sheets[0].spacing), 0
     for number, page in enumerate(pages(sheets, least, a.longest * 1e4 / um, print, outward), 1):
         meta = save(page, os.path.join(a.out, f"page{number:03d}"), um, maps, report.get("finer", 1))
