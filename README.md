@@ -202,7 +202,7 @@ How good are these inputs? For Scroll 1 the organisers have made their own, and 
 
 As for the scroll as a whole: the middle line runs 0.35 mm from the organisers', the outermost winding 0.23 mm from theirs, which is one turn, and the way it winds is right.
 
-We have no graphics card, so we could only try the fit on a processor: on 2 mm of PHerc. 332, for 3,000 of its 30,000 steps. It takes all files, and after this tenth of the way 49.9 % of the places on its spiral are on the numbered sheet that they claim to be on, against 36.9 % with the public maps alone. That is far from a finished fit, but it pulls the right way. [More](docs/scroll3.md#8-input-for-the-spiral-fit).
+We have tried the fit only on a processor, without a graphics card: on 2 mm of PHerc. 332, for 3,000 of its 30,000 steps. It takes all files, and after this tenth of the way 49.9 % of the places on its spiral are on the numbered sheet that they claim to be on, against 36.9 % with the public maps alone. That is far from a finished fit, but it pulls the right way. [More](docs/scroll3.md#8-input-for-the-spiral-fit).
 
 ## How it works
 
